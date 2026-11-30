@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
@@ -458,6 +459,37 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"], None)
+
+    def test_proof_upload_invalid_image_content_rejected(self):
+        # Non-image content sent with an image content type
+        invalid_file = SimpleUploadedFile(
+            "notimage.jpg", b"this is not an image", content_type="image/jpeg"
+        )
+        data = {**self.data, "file": invalid_file}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
+
+    def test_proof_upload_corrupted_image_content_rejected(self):
+        # Truncated JPEG image bytes
+        fp = BytesIO()
+        Image.new("RGB", (100, 100), color="red").save(fp, format="JPEG")
+        truncated_bytes = fp.getvalue()[:200]
+        corrupted_file = SimpleUploadedFile(
+            "corrupted.jpg", truncated_bytes, content_type="image/jpeg"
+        )
+        data = {**self.data, "file": corrupted_file}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
 
     def test_proof_create_anonymous(self):
         response = self.client.post(self.url, self.data)
@@ -1074,6 +1106,19 @@ class ProofDraftUploadApiTest(TestCase):
         self.assertEqual(response.data["draft"], True)
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
         self.assertEqual(response.data["type"], proof_constants.TYPE_RECEIPT)
+
+    def test_proof_draft_upload_invalid_image_content_rejected(self):
+        invalid_file = SimpleUploadedFile(
+            "notimage.jpg", b"this is not an image", content_type="image/jpeg"
+        )
+        data = {**self.data, "file": invalid_file}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
 
 
 class ProofDraftPartialUpdateApiTest(TestCase):

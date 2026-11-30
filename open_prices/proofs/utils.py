@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from open_prices.common import utils
 from open_prices.prices import constants as price_constants
@@ -134,19 +134,36 @@ def store_file(
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
     extension, mimetype = get_file_extension_and_mimetype(file)
+
+    # Validate image files before storing to avoid saving invalid/corrupted files
+    if mimetype.startswith("image"):
+        try:
+            file.seek(0)
+            with Image.open(file) as img:
+                img.verify()
+        except (UnidentifiedImageError, OSError, ValueError):
+            file.seek(0)
+            raise
+        finally:
+            file.seek(0)
+
     # We store the images in directories containing up to 1000 images
     # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
     # This is used to prevent the base image directory from containing too many files  # noqa
     current_dir = select_proof_image_dir(settings.IMAGES_DIR)
     current_dir.mkdir(exist_ok=True, parents=True)
     file_full_path = generate_full_path(current_dir, file_stem, extension)
-    # write the content of the file to the new file
-    with file_full_path.open("wb") as f:
-        f.write(file.file.read())
-    # create a thumbnail
-    image_thumb_path = generate_thumbnail(
-        current_dir, current_dir.name, file_stem, extension, mimetype
-    )
+    try:
+        # write the content of the file to the new file
+        with file_full_path.open("wb") as f:
+            f.write(file.file.read())
+        # create a thumbnail
+        image_thumb_path = generate_thumbnail(
+            current_dir, current_dir.name, file_stem, extension, mimetype
+        )
+    except (UnidentifiedImageError, OSError, ValueError):
+        file_full_path.unlink(missing_ok=True)
+        raise
     # Build file_path
     file_path = generate_relative_path(current_dir.name, file_stem, extension)
     return (file_path, mimetype, image_thumb_path)
