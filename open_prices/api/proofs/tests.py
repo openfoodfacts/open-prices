@@ -476,8 +476,9 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
 
     def test_proof_upload_corrupted_image_content_rejected(self):
-        # Truncated JPEG cases: incomplete header and JPEG cut after SOS header
-        # (passes img.verify() but fails img.load() during pixel decoding)
+        # Truncated JPEG and multi-frame GIF cases:
+        # - JPEG incomplete header / cut after SOS header
+        # - GIF with valid frame 0 and truncated frame 1 (passes verify() & frame 0 load())
         fp = BytesIO()
         Image.new("RGB", (100, 100), color="red").save(fp, format="JPEG")
         raw_jpeg = fp.getvalue()
@@ -486,13 +487,41 @@ class ProofUploadApiTest(TestCase):
         sos_length = int.from_bytes(raw_jpeg[sos_index + 2 : sos_index + 4], "big")
         truncated_after_sos = raw_jpeg[: sos_index + 2 + sos_length + 10]
 
-        for label, payload in [
-            ("truncated_header", raw_jpeg[:200]),
-            ("truncated_after_sos", truncated_after_sos),
+        gif_fp = BytesIO()
+        frame_1 = Image.new("RGB", (64, 64), color="red")
+        frame_2 = Image.new("RGB", (64, 64), color="blue")
+        frame_1.save(
+            gif_fp,
+            format="GIF",
+            save_all=True,
+            append_images=[frame_2],
+            duration=100,
+            loop=0,
+        )
+        raw_gif = gif_fp.getvalue()
+        first_sep = raw_gif.find(b"\x2c")
+        second_sep = raw_gif.find(b"\x2c", first_sep + 1)
+        self.assertNotEqual(second_sep, -1)
+
+        for label, payload, filename, content_type in [
+            ("truncated_header", raw_jpeg[:200], "corrupted.jpg", "image/jpeg"),
+            ("truncated_after_sos", truncated_after_sos, "corrupted_sos.jpg", "image/jpeg"),
+            (
+                "truncated_gif_frame2",
+                raw_gif[: second_sep + 25],
+                "corrupted.gif",
+                "image/gif",
+            ),
+            (
+                "truncated_gif_frame2_header",
+                raw_gif[: second_sep + 11],
+                "corrupted_hdr.gif",
+                "image/gif",
+            ),
         ]:
             with self.subTest(case=label):
                 corrupted_file = SimpleUploadedFile(
-                    f"{label}.jpg", payload, content_type="image/jpeg"
+                    filename, payload, content_type=content_type
                 )
                 data = {**self.data, "file": corrupted_file}
                 response = self.client.post(

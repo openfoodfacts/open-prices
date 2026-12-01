@@ -3,6 +3,7 @@ import logging
 import os
 import random
 import string
+import struct
 from mimetypes import guess_extension
 from pathlib import Path
 from typing import Literal
@@ -11,7 +12,7 @@ import cv2
 import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from open_prices.common import utils
 from open_prices.prices import constants as price_constants
@@ -148,13 +149,17 @@ def store_file(
                 img.verify()
             file.seek(0)
             with Image.open(file) as img:
-                img.load()
+                for frame in ImageSequence.Iterator(img):
+                    frame.load()
         except (
             UnidentifiedImageError,
             Image.DecompressionBombError,
             OSError,
             SyntaxError,
             ValueError,
+            IndexError,
+            EOFError,
+            struct.error,
         ) as exc:
             raise InvalidImageFileError("Invalid or corrupted image file.") from exc
         finally:
