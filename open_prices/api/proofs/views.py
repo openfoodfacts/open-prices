@@ -2,6 +2,7 @@ from pathlib import Path
 
 import PIL.Image
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from django_q.tasks import async_task
@@ -62,6 +63,7 @@ from open_prices.proofs.utils import (
     save_anonymized_receipt,
     store_file,
 )
+from open_prices.proofs.validators import validate_proof_location_rules
 
 
 def base_upload(request: Request, draft: bool = False) -> Response:
@@ -114,6 +116,22 @@ def base_upload(request: Request, draft: bool = False) -> Response:
 
     # get source
     source = get_source_from_request(request)
+
+    # Validate location rules before duplicate lookup so invalid OSM/online
+    # location payloads return HTTP 400 even when a matching proof exists
+    location_errors = validate_proof_location_rules(
+        Proof(
+            **serializer.validated_data,
+            owner=owner,
+            image_md5_hash=image_md5_hash,
+            source=source,
+        )
+    )
+    if location_errors:
+        (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
+        if image_thumb_path:
+            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
+        raise ValidationError(location_errors)
 
     # We check if a proof with the same MD5 hash already exists,
     # uploaded by the same user, with the same type, location and date.

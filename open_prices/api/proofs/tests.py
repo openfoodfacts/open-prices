@@ -648,6 +648,41 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response_online_a_dup.data["id"], proof_online_a_id)
         self.assertEqual(response_online_a_dup.data.get("detail"), "duplicate")
 
+        # Invalid OSM location payload matching an existing proof must return 400
+        # instead of being treated as a duplicate
+        osm_location = Location.objects.get(
+            osm_id=LOCATION_OSM_NODE_652825274["osm_id"],
+            osm_type=LOCATION_OSM_NODE_652825274["osm_type"],
+        )
+        invalid_osm_dup = {
+            **data_1,
+            "file": create_fake_image(color="black"),
+            "location_id": osm_location.id,
+        }
+        invalid_osm_dup.pop("location_osm_id")
+        invalid_osm_dup.pop("location_osm_type")
+        response_invalid_osm = self.client.post(
+            self.url,
+            invalid_osm_dup,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_invalid_osm.status_code, 400)
+        self.assertIn("location", response_invalid_osm.data)
+
+        # Online location with unexpected OSM id must also return 400
+        invalid_online_dup = {
+            **online_data_a,
+            "file": create_fake_image(color="blue"),
+            "location_osm_id": 652825274,
+        }
+        response_invalid_online = self.client.post(
+            self.url,
+            invalid_online_dup,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_invalid_online.status_code, 400)
+        self.assertIn("location_osm_id", response_invalid_online.data)
+
     def test_proof_create_history(self):
         response = self.client.post(
             self.url,
