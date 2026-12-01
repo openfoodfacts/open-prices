@@ -48,8 +48,6 @@ from open_prices.common.authentication import (
     CustomAuthentication,
     has_token_from_cookie_or_header,
 )
-from PIL import UnidentifiedImageError
-
 from open_prices.common.permission import (
     OnlyObjectOwnerIsAllowedReadWrite,
     OnlyObjectOwnerOrModeratorIsAllowedWrite,
@@ -60,6 +58,7 @@ from open_prices.proofs.constants import TYPE_RECEIPT
 from open_prices.proofs.ml.price_tags import extract_from_price_tag
 from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
 from open_prices.proofs.utils import (
+    InvalidImageFileError,
     compute_file_md5,
     save_anonymized_receipt,
     store_file,
@@ -77,7 +76,7 @@ def base_upload(request: Request, draft: bool = False) -> Response:
     # NOTE: image will be stored even if the proof serializer fails...
     try:
         file_path, mimetype, image_thumb_path = store_file(file)
-    except (UnidentifiedImageError, OSError, ValueError):
+    except InvalidImageFileError:
         return Response(
             {"file": ["Invalid or corrupted image file."]},
             status=status.HTTP_400_BAD_REQUEST,

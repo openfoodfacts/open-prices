@@ -120,6 +120,10 @@ def generate_thumbnail(
         )
 
 
+class InvalidImageFileError(ValueError):
+    """Raised when an uploaded image fails integrity or decoding validation."""
+
+
 def store_file(
     file: InMemoryUploadedFile | TemporaryUploadedFile,
 ) -> tuple[str, str, str | None]:
@@ -135,15 +139,24 @@ def store_file(
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
     extension, mimetype = get_file_extension_and_mimetype(file)
 
-    # Validate image files before storing to avoid saving invalid/corrupted files
+    # Validate image files (structure + full pixel decode) before storing
+    # to avoid saving invalid or truncated files
     if mimetype.startswith("image"):
         try:
             file.seek(0)
             with Image.open(file) as img:
                 img.verify()
-        except (UnidentifiedImageError, OSError, ValueError):
             file.seek(0)
-            raise
+            with Image.open(file) as img:
+                img.load()
+        except (
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            OSError,
+            SyntaxError,
+            ValueError,
+        ) as exc:
+            raise InvalidImageFileError("Invalid or corrupted image file.") from exc
         finally:
             file.seek(0)
 
@@ -161,7 +174,7 @@ def store_file(
         image_thumb_path = generate_thumbnail(
             current_dir, current_dir.name, file_stem, extension, mimetype
         )
-    except (UnidentifiedImageError, OSError, ValueError):
+    except Exception:
         file_full_path.unlink(missing_ok=True)
         raise
     # Build file_path

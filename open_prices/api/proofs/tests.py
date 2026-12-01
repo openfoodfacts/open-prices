@@ -4,6 +4,7 @@ import tempfile
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -475,21 +476,46 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
 
     def test_proof_upload_corrupted_image_content_rejected(self):
-        # Truncated JPEG image bytes
+        # Truncated JPEG cases: incomplete header and JPEG cut after SOS header
+        # (passes img.verify() but fails img.load() during pixel decoding)
         fp = BytesIO()
         Image.new("RGB", (100, 100), color="red").save(fp, format="JPEG")
-        truncated_bytes = fp.getvalue()[:200]
-        corrupted_file = SimpleUploadedFile(
-            "corrupted.jpg", truncated_bytes, content_type="image/jpeg"
-        )
-        data = {**self.data, "file": corrupted_file}
-        response = self.client.post(
-            self.url,
-            data,
-            headers={"Authorization": f"Bearer {self.user_session.token}"},
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
+        raw_jpeg = fp.getvalue()
+        sos_index = raw_jpeg.find(b"\xff\xda")
+        self.assertNotEqual(sos_index, -1)
+        sos_length = int.from_bytes(raw_jpeg[sos_index + 2 : sos_index + 4], "big")
+        truncated_after_sos = raw_jpeg[: sos_index + 2 + sos_length + 10]
+
+        for label, payload in [
+            ("truncated_header", raw_jpeg[:200]),
+            ("truncated_after_sos", truncated_after_sos),
+        ]:
+            with self.subTest(case=label):
+                corrupted_file = SimpleUploadedFile(
+                    f"{label}.jpg", payload, content_type="image/jpeg"
+                )
+                data = {**self.data, "file": corrupted_file}
+                response = self.client.post(
+                    self.url,
+                    data,
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.data, {"file": ["Invalid or corrupted image file."]}
+                )
+
+    def test_proof_upload_storage_oserror_propagates(self):
+        with patch(
+            "open_prices.api.proofs.views.store_file",
+            side_effect=OSError("No space left on device"),
+        ):
+            with self.assertRaises(OSError):
+                self.client.post(
+                    self.url,
+                    {**self.data, "file": create_fake_image(color="green")},
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
 
     def test_proof_create_anonymous(self):
         response = self.client.post(self.url, self.data)
