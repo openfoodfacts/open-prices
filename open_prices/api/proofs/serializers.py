@@ -111,6 +111,20 @@ class ProofCreateSerializer(serializers.ModelSerializer):
         model = Proof
         fields = Proof.FILE_FIELDS + Proof.CREATE_FIELDS
 
+    def validate(self, attrs):
+        location = attrs.get("location")
+        if (
+            location
+            and attrs.get("location_osm_id") is None
+            and attrs.get("location_osm_type") is None
+        ):
+            # only location_id passed: fill the osm fields from the location,
+            # so they are stored on the proof (needed for the duplicate check,
+            # and for the proof-price consistency checks)
+            attrs["location_osm_id"] = location.osm_id
+            attrs["location_osm_type"] = location.osm_type
+        return super().validate(attrs)
+
 
 class ProofUpdateSerializer(serializers.ModelSerializer):
     location_id = serializers.PrimaryKeyRelatedField(
