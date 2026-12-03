@@ -46,6 +46,12 @@ class ChallengeQuerySet(models.QuerySet):
                 function="array_length",
                 output_field=models.IntegerField(),
             ),
+            labels_full_count_annotated=Func(
+                F("labels_full"),
+                1,
+                function="array_length",
+                output_field=models.IntegerField(),
+            ),
             location_count_annotated=Count("locations"),
         )
 
@@ -57,7 +63,7 @@ class ChallengeQuerySet(models.QuerySet):
     def for_update_task(self):
         """
         Goal: Choose which challenges stats we want to update.
-        - Data updated? categories_full, price/proof tags, stats
+        - Data updated? categories_full, labels_full, price/proof tags, stats
         - We stop updating ("freeze") completed challenges after a delay
 
         Usage: see open_prices/common/tasks.py:update_challenge_task
@@ -86,6 +92,12 @@ class Challenge(models.Model):
         default=list,
         help_text="Restrict to one or multiple categories (optional)",
     )
+    labels = ArrayField(
+        base_field=models.CharField(),
+        blank=True,
+        default=list,
+        help_text="Restrict to one or multiple labels (e.g. en:organic) (optional)",
+    )
     locations = models.ManyToManyField(
         Location,
         blank=True,
@@ -98,6 +110,12 @@ class Challenge(models.Model):
         blank=True,
         default=list,
         help_text="Full category tags with parents, used for matching & stats (readonly)",
+    )
+    labels_full = ArrayField(
+        base_field=models.CharField(),
+        blank=True,
+        default=list,
+        help_text="Full label tags with children, used for matching (readonly)",
     )
 
     example_proof_url = models.CharField(max_length=200, blank=True, null=True)
@@ -144,11 +162,12 @@ class Challenge(models.Model):
     @classmethod
     def update_task(cls):
         """
-        - Update challenge categories_full, price/proof tags, stats
+        - Update challenge categories_full, labels_full, price/proof tags, stats
         - Some challenges are skipped (see queryset)
         """
         for challenge in cls.objects.for_update_task():
             challenge.calculate_categories_full()
+            challenge.calculate_labels_full()
             challenge.set_price_tags()  # will only apply on 'ONGOING' challenges
             challenge.set_proof_tags()  # will only apply based on price 'challenge' tags
             challenge.calculate_stats()
@@ -194,6 +213,15 @@ class Challenge(models.Model):
         )
         self.categories_full = categories_full
         self.save(update_fields=["categories_full"])
+
+    def calculate_labels_full(self):
+        labels_full = common_openfoodfacts.get_taxonomy_children_tags_from_parent_list(
+            taxonomy_type="label",
+            parent_list=self.labels,
+            include_parent_list=True,
+        )
+        self.labels_full = labels_full
+        self.save(update_fields=["labels_full"])
 
     def location_id_list(self):
         return list(self.locations.values_list("id", flat=True))
@@ -397,9 +425,8 @@ class Challenge(models.Model):
 
 
 @receiver(signals.post_save, sender=Challenge)
-def challenge_post_create_init_categories_full_and_stats(
-    sender, instance, created, **kwargs
-):
+def challenge_post_create_init_full_tags_and_stats(sender, instance, created, **kwargs):
     if created:
         instance.calculate_categories_full()
+        instance.calculate_labels_full()
         instance.calculate_stats()  # init

@@ -20,7 +20,10 @@ Challenges are created & edited by admins (in the Django admin). A challenge can
 
 - specific periods (`start_date` & `end_date`, mandatory once published)
 - optionally specific categories (`categories`), e.g. `en:breakfast-cereals`. Their children in the Open Food Facts category taxonomy are also included (stored in `categories_full`)
+- optionally specific labels (`labels`), e.g. `en:organic`. Their children in the Open Food Facts label taxonomy are also included (stored in `labels_full`)
 - optionally specific locations (`locations`)
+
+These filters are combined with AND (e.g. organic breakfast cereals in a given shop). Within a filter, any value matches (e.g. any of the challenge categories).
 
 Its status is computed from `is_published` and the dates:
 
@@ -37,6 +40,7 @@ A price is in a challenge if:
 
 - it was **created** (not the price `date`!) between the challenge start & end dates
 - and (if the challenge has categories) its `category_tag` is in the challenge `categories_full` (for `CATEGORY` prices), or its product `categories_tags` overlap the challenge `categories` (for `PRODUCT` prices)
+- and (if the challenge has labels) its `labels_tags` overlap the challenge `labels_full` (for `CATEGORY` prices), or its product `labels_tags` overlap the challenge `labels` (for `PRODUCT` prices)
 - and (if the challenge has locations) its location is one of the challenge locations
 
 A proof is in a challenge if at least one of its prices is.
