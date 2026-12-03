@@ -90,7 +90,7 @@ class Challenge(models.Model):
         base_field=models.CharField(),
         blank=True,
         default=list,
-        help_text="Restrict to one or multiple categories (optional)",
+        help_text="Restrict to one or multiple categories (e.g. en:breakfast-cereals) (optional)",
     )
     labels = ArrayField(
         base_field=models.CharField(),
@@ -102,7 +102,7 @@ class Challenge(models.Model):
         base_field=models.CharField(),
         blank=True,
         default=list,
-        help_text="Restrict to one or multiple brands, with the xx: prefix, e.g. xx:nutella (optional, product prices only)",
+        help_text="Restrict to one or multiple brands (e.g. xx:nutella) (product prices only) (optional)",
     )
     locations = models.ManyToManyField(
         Location,
