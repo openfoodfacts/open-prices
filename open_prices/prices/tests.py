@@ -31,7 +31,7 @@ PRODUCT_8001505005707 = {
     "product_name": "Nocciolata",
     "categories_tags": ["en:breakfasts", "en:spreads"],
     "labels_tags": ["en:no-gluten", "en:organic"],
-    "brands_tags": ["rigoni-di-asiago"],
+    "brands_tags": ["xx:rigoni-di-asiago"],
     "price_count": 15,
 }
 
@@ -40,7 +40,7 @@ PRODUCT_8850187002197 = {
     "product_name": "Riz 20 kg",
     "categories_tags": ["en:rices"],
     "labels_tags": [],
-    "brands_tags": ["royal-umbrella"],
+    "brands_tags": ["xx:royal-umbrella"],
     "price_count": 10,
 }
 
@@ -187,7 +187,7 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             start_date="2024-12-30",
             end_date="2025-01-30",
             categories=[],
-            brands=["rigoni-di-asiago"],
+            brands=["xx:rigoni-di-asiago"],
         )
         cls.product_8001505005707 = ProductFactory(
             **PRODUCT_8001505005707

@@ -21,7 +21,7 @@ Challenges are created & edited by admins (in the Django admin). A challenge can
 - specific periods (`start_date` & `end_date`, mandatory once published)
 - optionally specific categories (`categories`), e.g. `en:breakfast-cereals`. Their children in the Open Food Facts category taxonomy are also included (stored in `categories_full`)
 - optionally specific labels (`labels`), e.g. `en:organic`. Their children in the Open Food Facts label taxonomy are also included (stored in `labels_full`)
-- optionally specific brands (`brands`), e.g. `nutella`. Only product prices can match (category prices have no brand). There is no brand taxonomy: list all the tag variants (e.g. `coca-cola` & `the-coca-cola-company`)
+- optionally specific brands (`brands`), with the `xx:` prefix of the Open Food Facts brands taxonomy, e.g. `xx:nutella`. Only product prices can match (category prices have no brand). The brands taxonomy has no hierarchy: list all the brands to match (e.g. `xx:coca-cola` & `xx:the-coca-cola-company`)
 - optionally specific locations (`locations`)
 
 These filters are combined with AND (e.g. organic breakfast cereals in a given shop). Within a filter, any value matches (e.g. any of the challenge categories).

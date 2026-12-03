@@ -102,7 +102,7 @@ class Challenge(models.Model):
         base_field=models.CharField(),
         blank=True,
         default=list,
-        help_text="Restrict to one or multiple brands (optional, product prices only)",
+        help_text="Restrict to one or multiple brands, with the xx: prefix, e.g. xx:nutella (optional, product prices only)",
     )
     locations = models.ManyToManyField(
         Location,
