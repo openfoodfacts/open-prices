@@ -86,6 +86,12 @@ class Challenge(models.Model):
         default=list,
         help_text="Restrict to one or multiple categories (optional)",
     )
+    labels = ArrayField(
+        base_field=models.CharField(),
+        blank=True,
+        default=list,
+        help_text="Restrict to one or multiple labels (optional)",
+    )
     locations = models.ManyToManyField(
         Location,
         blank=True,

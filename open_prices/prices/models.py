@@ -113,6 +113,7 @@ class PriceQuerySet(models.QuerySet):
         Return prices that are in the given challenge, based on:
         - the price creation date
         - the price category tag or product categories tags (if the challenge has categories)
+        - the price labels tags or product labels tags (if the challenge has labels)
         - the price location (if the challenge has locations)
         """
         queryset = self.filter(
@@ -128,6 +129,17 @@ class PriceQuerySet(models.QuerySet):
                 | Q(
                     type=price_constants.TYPE_PRODUCT,
                     product__categories_tags__overlap=challenge.categories,
+                )
+            )
+        if challenge.labels:
+            queryset = queryset.filter(
+                Q(
+                    type=price_constants.TYPE_CATEGORY,
+                    labels_tags__overlap=challenge.labels,
+                )
+                | Q(
+                    type=price_constants.TYPE_PRODUCT,
+                    product__labels_tags__overlap=challenge.labels,
                 )
             )
         if challenge.locations.exists():
@@ -424,10 +436,22 @@ class Price(models.Model):
                 and bool(set(self.product.categories_tags) & set(challenge.categories))
             )
         )
+        labels_match = (
+            not challenge.labels
+            or (
+                self.type == price_constants.TYPE_CATEGORY
+                and bool(set(self.labels_tags or []) & set(challenge.labels))
+            )
+            or (
+                self.type == price_constants.TYPE_PRODUCT
+                and self.product
+                and bool(set(self.product.labels_tags or []) & set(challenge.labels))
+            )
+        )
         locations_match = not challenge.locations.exists() or (
             self.location_id and self.location_id in challenge.location_id_list()
         )
-        return dates_match and categories_match and locations_match
+        return dates_match and categories_match and labels_match and locations_match
 
     def set_is_duplicate_of(self):
         """Look for duplicate prices and set the duplicate_of field

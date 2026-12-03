@@ -28,6 +28,7 @@ class ChallengeAdmin(admin.ModelAdmin):
         "end_date",
         "categories",
         "categories_full_count_annotated",
+        "labels",
         "location_count_annotated",
         "is_published",
         "status_annotated",
@@ -73,6 +74,7 @@ class ChallengeAdmin(admin.ModelAdmin):
                 )
             },
         ),
+        ("Labels", {"fields": ("labels",)}),
         (
             "Locations",
             {
