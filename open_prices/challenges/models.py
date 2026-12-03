@@ -96,7 +96,7 @@ class Challenge(models.Model):
         base_field=models.CharField(),
         blank=True,
         default=list,
-        help_text="Restrict to one or multiple labels (optional)",
+        help_text="Restrict to one or multiple labels (e.g. en:organic) (optional)",
     )
     locations = models.ManyToManyField(
         Location,
