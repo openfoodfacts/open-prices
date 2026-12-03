@@ -1654,8 +1654,11 @@
 <ul>
 <li>specific periods (<code>start_date</code> &amp; <code>end_date</code>, mandatory once published)</li>
 <li>optionally specific categories (<code>categories</code>), e.g. <code>en:breakfast-cereals</code>. Their children in the Open Food Facts category taxonomy are also included (stored in <code>categories_full</code>)</li>
+<li>optionally specific labels (<code>labels</code>), e.g. <code>en:organic</code>. Their children in the Open Food Facts label taxonomy are also included (stored in <code>labels_full</code>)</li>
+<li>optionally specific brands (<code>brands</code>), with the <code>xx:</code> prefix of the Open Food Facts brands taxonomy, e.g. <code>xx:nutella</code>. Only product prices can match (category prices have no brand). The brands taxonomy has no hierarchy: list all the brands to match (e.g. <code>xx:coca-cola</code> &amp; <code>xx:the-coca-cola-company</code>)</li>
 <li>optionally specific locations (<code>locations</code>)</li>
 </ul>
+<p>These filters are combined with AND (e.g. organic breakfast cereals in a given shop). Within a filter, any value matches (e.g. any of the challenge categories).</p>
 <p>Its status is computed from <code>is_published</code> and the dates:</p>
 <table>
 <thead>
@@ -1688,6 +1691,8 @@
 <ul>
 <li>it was <strong>created</strong> (not the price <code>date</code>!) between the challenge start &amp; end dates</li>
 <li>and (if the challenge has categories) its <code>category_tag</code> is in the challenge <code>categories_full</code> (for <code>CATEGORY</code> prices), or its product <code>categories_tags</code> overlap the challenge <code>categories</code> (for <code>PRODUCT</code> prices)</li>
+<li>and (if the challenge has labels) its <code>labels_tags</code> overlap the challenge <code>labels_full</code> (for <code>CATEGORY</code> prices), or its product <code>labels_tags</code> overlap the challenge <code>labels</code> (for <code>PRODUCT</code> prices)</li>
+<li>and (if the challenge has brands) it is a <code>PRODUCT</code> price, and its product <code>brands_tags</code> overlap the challenge <code>brands</code></li>
 <li>and (if the challenge has locations) its location is one of the challenge locations</li>
 </ul>
 <p>A proof is in a challenge if at least one of its prices is.</p>
