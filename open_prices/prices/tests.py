@@ -215,6 +215,12 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
                 labels_tags=["en:organic"],
                 price_per=price_constants.PRICE_PER_KILOGRAM,
             )
+            cls.price_17 = PriceFactory(
+                type=price_constants.TYPE_CATEGORY,
+                category_tag="en:apples",
+                labels_tags=["en:eu-organic"],  # child of 'en:organic'
+                price_per=price_constants.PRICE_PER_KILOGRAM,
+            )
 
         with freeze_time("2025-01-30 22:00:00"):  # last day of the challenge
             cls.price_21 = PriceFactory()
@@ -243,7 +249,7 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             )
 
     def test_in_challenge_queryset(self):
-        self.assertEqual(Price.objects.count(), 12)
+        self.assertEqual(Price.objects.count(), 13)
         self.assertEqual(
             Price.objects.in_challenge(self.challenge_ongoing_with_category).count(), 4
         )
@@ -251,7 +257,7 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             Price.objects.in_challenge(self.challenge_ongoing_with_location).count(), 2
         )
         self.assertEqual(
-            Price.objects.in_challenge(self.challenge_ongoing_with_label).count(), 3
+            Price.objects.in_challenge(self.challenge_ongoing_with_label).count(), 4
         )
         self.assertEqual(
             Price.objects.in_challenge(
@@ -308,7 +314,7 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             # challenge_ongoing_with_label
             self.assertEqual(
                 price.in_challenge(self.challenge_ongoing_with_label),
-                price in [self.price_12, self.price_16, self.price_22],
+                price in [self.price_12, self.price_16, self.price_17, self.price_22],
             )
             # challenge_ongoing_with_category_and_label
             self.assertEqual(

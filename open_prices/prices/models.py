@@ -135,7 +135,7 @@ class PriceQuerySet(models.QuerySet):
             queryset = queryset.filter(
                 Q(
                     type=price_constants.TYPE_CATEGORY,
-                    labels_tags__overlap=challenge.labels,
+                    labels_tags__overlap=challenge.labels_full,
                 )
                 | Q(
                     type=price_constants.TYPE_PRODUCT,
@@ -440,7 +440,7 @@ class Price(models.Model):
             not challenge.labels
             or (
                 self.type == price_constants.TYPE_CATEGORY
-                and bool(set(self.labels_tags or []) & set(challenge.labels))
+                and bool(set(self.labels_tags or []) & set(challenge.labels_full))
             )
             or (
                 self.type == price_constants.TYPE_PRODUCT

@@ -93,6 +93,15 @@ class ChallengeModelSaveTest(TestCase):
         c = ChallengeFactory(categories=["en:breakfasts", "en:spreads"])
         self.assertGreater(len(c.categories_full), len(c.categories))
 
+    def test_challenge_post_create_calculate_labels(self):
+        # challenge without labels
+        c = ChallengeFactory(labels=[])
+        self.assertEqual(c.labels_full, [])
+        # challenge with labels
+        c = ChallengeFactory(labels=["en:organic"])
+        self.assertIn("en:organic", c.labels_full)
+        self.assertIn("en:eu-organic", c.labels_full)  # child of 'en:organic'
+
     def test_challenge_post_create_calculate_stats(self):
         c = ChallengeFactory(is_published=False, start_date=None, end_date=None)
         self.assertIsNotNone(c.stats)
