@@ -30,6 +30,7 @@ class ChallengeAdmin(admin.ModelAdmin):
         "categories_full_count_annotated",
         "labels",
         "labels_full_count_annotated",
+        "brands",
         "location_count_annotated",
         "is_published",
         "status_annotated",
@@ -87,6 +88,7 @@ class ChallengeAdmin(admin.ModelAdmin):
                 )
             },
         ),
+        ("Brands", {"fields": ("brands",)}),
         (
             "Locations",
             {

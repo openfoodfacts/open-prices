@@ -98,6 +98,12 @@ class Challenge(models.Model):
         default=list,
         help_text="Restrict to one or multiple labels (e.g. en:organic) (optional)",
     )
+    brands = ArrayField(
+        base_field=models.CharField(),
+        blank=True,
+        default=list,
+        help_text="Restrict to one or multiple brands (optional, product prices only)",
+    )
     locations = models.ManyToManyField(
         Location,
         blank=True,

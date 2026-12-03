@@ -114,6 +114,7 @@ class PriceQuerySet(models.QuerySet):
         - the price creation date
         - the price category tag or product categories tags (if the challenge has categories)
         - the price labels tags or product labels tags (if the challenge has labels)
+        - the product brands tags (if the challenge has brands)
         - the price location (if the challenge has locations)
         """
         queryset = self.filter(
@@ -141,6 +142,11 @@ class PriceQuerySet(models.QuerySet):
                     type=price_constants.TYPE_PRODUCT,
                     product__labels_tags__overlap=challenge.labels,
                 )
+            )
+        if challenge.brands:
+            queryset = queryset.filter(
+                type=price_constants.TYPE_PRODUCT,
+                product__brands_tags__overlap=challenge.brands,
             )
         if challenge.locations.exists():
             queryset = queryset.filter(location_id__in=challenge.location_id_list())
@@ -448,10 +454,21 @@ class Price(models.Model):
                 and bool(set(self.product.labels_tags or []) & set(challenge.labels))
             )
         )
+        brands_match = not challenge.brands or (
+            self.type == price_constants.TYPE_PRODUCT
+            and self.product
+            and bool(set(self.product.brands_tags or []) & set(challenge.brands))
+        )
         locations_match = not challenge.locations.exists() or (
             self.location_id and self.location_id in challenge.location_id_list()
         )
-        return dates_match and categories_match and labels_match and locations_match
+        return (
+            dates_match
+            and categories_match
+            and labels_match
+            and brands_match
+            and locations_match
+        )
 
     def set_is_duplicate_of(self):
         """Look for duplicate prices and set the duplicate_of field

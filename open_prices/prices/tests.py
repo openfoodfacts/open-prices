@@ -182,6 +182,13 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             categories=["en:spreads"],
             labels=["en:organic"],
         )
+        cls.challenge_ongoing_with_brand = ChallengeFactory(
+            is_published=True,
+            start_date="2024-12-30",
+            end_date="2025-01-30",
+            categories=[],
+            brands=["rigoni-di-asiago"],
+        )
         cls.product_8001505005707 = ProductFactory(
             **PRODUCT_8001505005707
         )  # in challenge
@@ -265,6 +272,9 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             ).count(),
             2,
         )
+        self.assertEqual(
+            Price.objects.in_challenge(self.challenge_ongoing_with_brand).count(), 2
+        )
 
     def test_has_location_property(self):
         for price in Price.objects.all():
@@ -319,6 +329,11 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             # challenge_ongoing_with_category_and_label
             self.assertEqual(
                 price.in_challenge(self.challenge_ongoing_with_category_and_label),
+                price in [self.price_12, self.price_22],
+            )
+            # challenge_ongoing_with_brand
+            self.assertEqual(
+                price.in_challenge(self.challenge_ongoing_with_brand),
                 price in [self.price_12, self.price_22],
             )
 
