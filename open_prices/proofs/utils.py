@@ -156,7 +156,10 @@ def store_file(
             file.seek(0)
             with Image.open(file) as img:
                 frame_count = getattr(img, "n_frames", 1)
-                if img.width * img.height * frame_count > MAX_TOTAL_IMAGE_PIXELS:
+                if (
+                    getattr(img, "format", None) != "TIFF"
+                    and img.width * img.height * frame_count > MAX_TOTAL_IMAGE_PIXELS
+                ):
                     raise ValueError("Image exceeds maximum total pixel limit.")
                 decoded_pixels = 0
                 for frame in ImageSequence.Iterator(img):
@@ -169,6 +172,7 @@ def store_file(
             Image.DecompressionBombError,
             OSError,
             SyntaxError,
+            TypeError,
             ValueError,
             IndexError,
             EOFError,

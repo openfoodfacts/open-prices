@@ -1,5 +1,6 @@
 import os
 import shutil
+import struct
 import tempfile
 from decimal import Decimal
 from io import BytesIO
@@ -595,6 +596,61 @@ class ProofUploadApiTest(TestCase):
                     {"file": ["Invalid or corrupted image file."]},
                 )
                 mock_iter.assert_not_called()
+
+    def test_proof_upload_variable_size_tiff_and_malformed_page_tiff(self):
+        # Valid 2-page TIFF with variable page sizes: 64x64 + 16x16 = 4352 <= 5000
+        # (would falsely fail naive width * height * n_frames = 64 * 64 * 2 = 8192).
+        tiff_buf = BytesIO()
+        page_1 = Image.new("RGB", (64, 64), color="red")
+        page_2 = Image.new("RGB", (16, 16), color="blue")
+        page_1.save(tiff_buf, format="TIFF", save_all=True, append_images=[page_2])
+
+        with patch("open_prices.proofs.utils.MAX_TOTAL_IMAGE_PIXELS", 5000):
+            ok_tiff = SimpleUploadedFile(
+                "variable_pages.tiff",
+                tiff_buf.getvalue(),
+                content_type="image/tiff",
+            )
+            ok_response = self.client.post(
+                self.url,
+                {**self.data, "file": ok_tiff},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+            )
+            self.assertEqual(ok_response.status_code, 201)
+
+        # Malformed 2-page TIFF where page 2 lacks ImageWidth (tag 256):
+        # Pillow raises TypeError("Missing dimensions") during n_frames access.
+        # Build minimal little-endian 2-IFD TIFF: IFD1 valid, IFD2 omits ImageWidth.
+        single_buf = BytesIO()
+        Image.new("L", (4, 4), color=128).save(single_buf, format="TIFF")
+        raw = bytearray(single_buf.getvalue())
+        first_ifd = int.from_bytes(raw[4:8], "little")
+        num_entries = int.from_bytes(raw[first_ifd : first_ifd + 2], "little")
+        next_ifd_ptr_pos = first_ifd + 2 + num_entries * 12
+        ifd2_offset = len(raw)
+        raw[next_ifd_ptr_pos : next_ifd_ptr_pos + 4] = ifd2_offset.to_bytes(
+            4, "little"
+        )
+        # IFD2 with 1 entry: ImageLength (257), SHORT (3), count=1, value=4; no ImageWidth (256)
+        raw.extend((1).to_bytes(2, "little"))
+        raw.extend(struct.pack("<HHII", 257, 3, 1, 4))
+        raw.extend((0).to_bytes(4, "little"))
+
+        malformed_tiff = SimpleUploadedFile(
+            "missing_width_page2.tiff",
+            bytes(raw),
+            content_type="image/tiff",
+        )
+        bad_response = self.client.post(
+            self.url,
+            {**self.data, "file": malformed_tiff},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(bad_response.status_code, 400)
+        self.assertEqual(
+            bad_response.data,
+            {"file": ["Invalid or corrupted image file."]},
+        )
 
     def test_proof_upload_storage_oserror_propagates(self):
         with patch(
