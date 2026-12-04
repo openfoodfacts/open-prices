@@ -566,6 +566,21 @@ class BuildProductDictTest(TestCase):
         )
         self.assertEqual(product_dict["brands_tags"], ["xx:albert-heijn"])
 
+    def test_build_product_dict_removes_nul_characters(self):
+        # PostgreSQL rejects the NUL characters (found in some OxF products)
+        product_dict = common_openfoodfacts.build_product_dict(
+            {
+                "code": "0123456789100",
+                "product_name": "Yum\x00 Yum",
+                "brands_tags": ["xx:yum\x00-yum"],
+                "product_quantity": 100,
+            },
+            Flavor.off,
+        )
+        self.assertEqual(product_dict["product_name"], "Yum Yum")
+        self.assertEqual(product_dict["brands_tags"], ["xx:yum-yum"])
+        self.assertEqual(product_dict["product_quantity"], 100)
+
 
 class TestProductModel(TestCase):
     def test_fuzzy_barcode_search(self):

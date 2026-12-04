@@ -150,6 +150,15 @@ def authenticate(username, password):
     return requests.post(f"{settings.OAUTH2_SERVER_URL}", data=data, headers=headers)
 
 
+def remove_nul_characters(value):
+    """Remove the NUL characters (\\x00) from a string, or from the strings of a list."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [remove_nul_characters(item) for item in value]
+    return value
+
+
 def build_product_dict(product: JSONType, flavor) -> JSONType:
     from open_prices.products.models import Product
 
@@ -181,6 +190,9 @@ def build_product_dict(product: JSONType, flavor) -> JSONType:
     # fix unique_scans_n (avoid null value)
     if not product_dict.get("unique_scans_n"):
         product_dict["unique_scans_n"] = 0
+    # remove NUL characters (some OxF products have them, PostgreSQL rejects them)
+    for key, value in product_dict.items():
+        product_dict[key] = remove_nul_characters(value)
 
     return product_dict
 
