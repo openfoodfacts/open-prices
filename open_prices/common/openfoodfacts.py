@@ -208,6 +208,17 @@ def generate_main_image_url(
     :return: The URL of the main image of the product or None if no image is
       available.
     """
+    # new images schema (Product Opener schema 1002+, products saved since 2025-06):
+    # the selected images are in images["selected"][image_type][lang]
+    # (the dumps mix both schemas: products are stored with the schema of their last save)
+    if "selected" in images or "uploaded" in images:
+        images = {
+            f"front_{front_lang}": front_image
+            for front_lang, front_image in (
+                images.get("selected", {}).get("front") or {}
+            ).items()
+        }
+
     image_key = None
     if f"front_{lang}" in images:
         image_key = f"front_{lang}"

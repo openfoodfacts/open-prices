@@ -220,6 +220,51 @@ class OpenFoodFactsTest(TestCase):
             self.assertEqual(result, expected_result)
 
 
+class GenerateMainImageUrlTest(TestCase):
+    CODE = "3017620422003"
+
+    def generate(self, images, lang="fr"):
+        return common_openfoodfacts.generate_main_image_url(self.CODE, images, lang)
+
+    def test_legacy_images_schema(self):
+        images = {"1": {}, "front_en": {"rev": "3"}, "front_fr": {"rev": "5"}}
+        self.assertTrue(self.generate(images).endswith("/front_fr.5.400.jpg"))
+        # no front image in the product language: another one
+        self.assertTrue(
+            self.generate(images, lang="de").endswith("/front_en.3.400.jpg")
+        )
+        self.assertIsNone(self.generate({"1": {}, "ingredients_fr": {"rev": "4"}}))
+
+    def test_new_images_schema(self):
+        # Product Opener schema 1002+ (openfoodfacts-server#11818)
+        images = {
+            "uploaded": {"1": {}, "2": {}},
+            "selected": {
+                "front": {
+                    "en": {"imgid": "1", "rev": "3"},
+                    "fr": {"imgid": "2", "rev": "5"},
+                },
+                "ingredients": {"fr": {"imgid": "2", "rev": "6"}},
+            },
+        }
+        self.assertTrue(self.generate(images).endswith("/front_fr.5.400.jpg"))
+        # no front image in the product language: another one
+        self.assertTrue(
+            self.generate(images, lang="de").endswith("/front_en.3.400.jpg")
+        )
+        # no front image
+        self.assertIsNone(
+            self.generate(
+                {
+                    "uploaded": {"1": {}},
+                    "selected": {"ingredients": {"fr": {"rev": "6"}}},
+                }
+            )
+        )
+        self.assertIsNone(self.generate({"uploaded": {"1": {}}}))
+        self.assertIsNone(self.generate({}))
+
+
 class ImportProductDbTest(TestCase):
     @classmethod
     def setUpTestData(cls):
