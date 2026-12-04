@@ -581,6 +581,24 @@ class BuildProductDictTest(TestCase):
         self.assertEqual(product_dict["brands_tags"], ["xx:yum-yum"])
         self.assertEqual(product_dict["product_quantity"], 100)
 
+    def test_build_product_dict_unescapes_html_entities(self):
+        # Product Opener stores the text fields HTML-encoded (", <, >)
+        product_dict = common_openfoodfacts.build_product_dict(
+            {
+                "code": "8712566121496",
+                "product_name": "Fond &quot;Du Chef&quot; Vegetable",
+                "quantity": "&lt;100 g &amp; &gt;50 g",
+                "categories_tags": ["en:&quot;Vegetable&quot; broth stocks"],
+            },
+            Flavor.off,
+        )
+        self.assertEqual(product_dict["product_name"], 'Fond "Du Chef" Vegetable')
+        # "&" is not encoded by Product Opener: "&amp;" is left as is
+        self.assertEqual(product_dict["quantity"], "<100 g &amp; >50 g")
+        self.assertEqual(
+            product_dict["categories_tags"], ['en:"Vegetable" broth stocks']
+        )
+
 
 class TestProductModel(TestCase):
     def test_fuzzy_barcode_search(self):
