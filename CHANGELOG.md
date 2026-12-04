@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.122.0](https://github.com/openfoodfacts/open-prices/compare/v1.121.2...v1.122.0) (2026-12-04)
+
+
+### Features
+
+* **Challenges:** new brands filter ([#1630](https://github.com/openfoodfacts/open-prices/issues/1630)) ([9d23b2b](https://github.com/openfoodfacts/open-prices/commit/9d23b2baac3714a81bf848327e96036cda3ce2b3))
+* **Challenges:** new labels filter ([#1629](https://github.com/openfoodfacts/open-prices/issues/1629)) ([93b1f21](https://github.com/openfoodfacts/open-prices/commit/93b1f2195d0abb4b10736b2ef592fe4bcf546c37))
+
+
+### Bug Fixes
+
+* **Products:** build_product_dict: decode the HTML entities stored by Product Opener (&quot;, &lt;, &gt;) ([#1636](https://github.com/openfoodfacts/open-prices/issues/1636)) ([1936925](https://github.com/openfoodfacts/open-prices/commit/1936925127c4a78cef4c7a9b04266b034c304bcf))
+* **Products:** build_product_dict: remove NUL characters (rejected by PostgreSQL) ([#1617](https://github.com/openfoodfacts/open-prices/issues/1617)) ([d1fef5f](https://github.com/openfoodfacts/open-prices/commit/d1fef5f0902cc897a8771d5c8acfa8a96b216f59))
+* **Products:** import_product_db: image_url with the new images schema of the dumps ([#1634](https://github.com/openfoodfacts/open-prices/issues/1634)) ([ec2cd1c](https://github.com/openfoodfacts/open-prices/commit/ec2cd1c08970561e09df15a9041f701f11d9e0e8))
+
+
+### Technical
+
+* add permissions to GitHub Actions (add to github projects) ([#1404](https://github.com/openfoodfacts/open-prices/issues/1404)) ([b933146](https://github.com/openfoodfacts/open-prices/commit/b9331465b1a05795794dce5aad1df00745afdfd1))
+* replace pull_request_target with pull_request ([#1623](https://github.com/openfoodfacts/open-prices/issues/1623)) ([2008086](https://github.com/openfoodfacts/open-prices/commit/2008086a8e1495ee29936f24a678457d5eb90710))
+
 ## [1.121.2](https://github.com/openfoodfacts/open-prices/compare/v1.121.1...v1.121.2) (2026-11-27)
 
 
