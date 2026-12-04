@@ -204,7 +204,19 @@ class ProofViewSet(
             )
         return super().destroy(request, *args, **kwargs)
 
-    @extend_schema(request=ProofUploadSerializer, responses=ProofFullSerializer)
+    @extend_schema(
+        request=ProofUploadSerializer,
+        responses=ProofFullSerializer,
+        description="Upload a proof image.\n\n"
+        "The location (optional) can be passed in one of these ways:\n"
+        "- only `location_id` (an existing Open Prices location)\n"
+        "- `location_osm_id` & `location_osm_type` (the location is created if "
+        "unknown)\n"
+        "- all 3 fields (the OSM fields must match the location)\n\n"
+        "If the same image was already uploaded by the same user, with the same "
+        "type, date & location, the existing proof is returned (HTTP 200, with "
+        '`"detail": "duplicate"`).',
+    )
     @action(
         detail=False,
         methods=["POST"],
