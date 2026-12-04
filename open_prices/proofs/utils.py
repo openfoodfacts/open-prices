@@ -3,6 +3,7 @@ import logging
 import os
 import random
 import string
+import struct
 from mimetypes import guess_extension
 from pathlib import Path
 from typing import Literal
@@ -11,7 +12,7 @@ import cv2
 import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from open_prices.common import utils
 from open_prices.prices import constants as price_constants
@@ -120,6 +121,16 @@ def generate_thumbnail(
         )
 
 
+# Match Pillow's default single-frame pixel limit (~89.5M pixels) across all
+# frames combined so multi-frame uploads cannot tie up workers decoding
+# billions of pixels.
+MAX_TOTAL_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS or 89_478_485
+
+
+class InvalidImageFileError(ValueError):
+    """Raised when an uploaded image fails integrity or decoding validation."""
+
+
 def store_file(
     file: InMemoryUploadedFile | TemporaryUploadedFile,
 ) -> tuple[str, str, str | None]:
@@ -134,19 +145,60 @@ def store_file(
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
     extension, mimetype = get_file_extension_and_mimetype(file)
+
+    # Validate image files (structure + full pixel decode) before storing
+    # to avoid saving invalid or truncated files
+    if mimetype.startswith("image"):
+        try:
+            file.seek(0)
+            with Image.open(file) as img:
+                img.verify()
+            file.seek(0)
+            with Image.open(file) as img:
+                frame_count = getattr(img, "n_frames", 1)
+                if (
+                    getattr(img, "format", None) != "TIFF"
+                    and img.width * img.height * frame_count > MAX_TOTAL_IMAGE_PIXELS
+                ):
+                    raise ValueError("Image exceeds maximum total pixel limit.")
+                decoded_pixels = 0
+                for frame in ImageSequence.Iterator(img):
+                    decoded_pixels += frame.width * frame.height
+                    if decoded_pixels > MAX_TOTAL_IMAGE_PIXELS:
+                        raise ValueError("Image exceeds maximum total pixel limit.")
+                    frame.load()
+        except (
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            OSError,
+            SyntaxError,
+            TypeError,
+            ValueError,
+            IndexError,
+            EOFError,
+            struct.error,
+        ) as exc:
+            raise InvalidImageFileError("Invalid or corrupted image file.") from exc
+        finally:
+            file.seek(0)
+
     # We store the images in directories containing up to 1000 images
     # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
     # This is used to prevent the base image directory from containing too many files  # noqa
     current_dir = select_proof_image_dir(settings.IMAGES_DIR)
     current_dir.mkdir(exist_ok=True, parents=True)
     file_full_path = generate_full_path(current_dir, file_stem, extension)
-    # write the content of the file to the new file
-    with file_full_path.open("wb") as f:
-        f.write(file.file.read())
-    # create a thumbnail
-    image_thumb_path = generate_thumbnail(
-        current_dir, current_dir.name, file_stem, extension, mimetype
-    )
+    try:
+        # write the content of the file to the new file
+        with file_full_path.open("wb") as f:
+            f.write(file.file.read())
+        # create a thumbnail
+        image_thumb_path = generate_thumbnail(
+            current_dir, current_dir.name, file_stem, extension, mimetype
+        )
+    except Exception:
+        file_full_path.unlink(missing_ok=True)
+        raise
     # Build file_path
     file_path = generate_relative_path(current_dir.name, file_stem, extension)
     return (file_path, mimetype, image_thumb_path)

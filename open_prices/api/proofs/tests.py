@@ -1,13 +1,16 @@
 import os
 import shutil
+import struct
 import tempfile
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
@@ -458,6 +461,208 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"], None)
+
+    def test_proof_upload_invalid_image_content_rejected(self):
+        # Non-image content sent with an image content type
+        invalid_file = SimpleUploadedFile(
+            "notimage.jpg", b"this is not an image", content_type="image/jpeg"
+        )
+        data = {**self.data, "file": invalid_file}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
+
+    def test_proof_upload_corrupted_image_content_rejected(self):
+        # Truncated JPEG and multi-frame GIF cases:
+        # - JPEG incomplete header / cut after SOS header
+        # - GIF with valid frame 0 and truncated frame 1 (passes verify() & frame 0 load())
+        fp = BytesIO()
+        Image.new("RGB", (100, 100), color="red").save(fp, format="JPEG")
+        raw_jpeg = fp.getvalue()
+        sos_index = raw_jpeg.find(b"\xff\xda")
+        self.assertNotEqual(sos_index, -1)
+        sos_length = int.from_bytes(raw_jpeg[sos_index + 2 : sos_index + 4], "big")
+        truncated_after_sos = raw_jpeg[: sos_index + 2 + sos_length + 10]
+
+        gif_fp = BytesIO()
+        frame_1 = Image.new("RGB", (64, 64), color="red")
+        frame_2 = Image.new("RGB", (64, 64), color="blue")
+        frame_1.save(
+            gif_fp,
+            format="GIF",
+            save_all=True,
+            append_images=[frame_2],
+            duration=100,
+            loop=0,
+        )
+        raw_gif = gif_fp.getvalue()
+        first_sep = raw_gif.find(b"\x2c")
+        second_sep = raw_gif.find(b"\x2c", first_sep + 1)
+        self.assertNotEqual(second_sep, -1)
+
+        for label, payload, filename, content_type in [
+            ("truncated_header", raw_jpeg[:200], "corrupted.jpg", "image/jpeg"),
+            ("truncated_after_sos", truncated_after_sos, "corrupted_sos.jpg", "image/jpeg"),
+            (
+                "truncated_gif_frame2",
+                raw_gif[: second_sep + 25],
+                "corrupted.gif",
+                "image/gif",
+            ),
+            (
+                "truncated_gif_frame2_header",
+                raw_gif[: second_sep + 11],
+                "corrupted_hdr.gif",
+                "image/gif",
+            ),
+        ]:
+            with self.subTest(case=label):
+                corrupted_file = SimpleUploadedFile(
+                    filename, payload, content_type=content_type
+                )
+                data = {**self.data, "file": corrupted_file}
+                response = self.client.post(
+                    self.url,
+                    data,
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.data, {"file": ["Invalid or corrupted image file."]}
+                )
+
+    def test_proof_upload_multiframe_pixel_limit_rejected_before_decode(self):
+        frames_4 = [
+            Image.new("RGB", (32, 32), color=(i * 40, 255 - i * 40, i * 20))
+            for i in range(4)
+        ]
+        gif_within_limit = BytesIO()
+        frames_4[0].save(
+            gif_within_limit,
+            format="GIF",
+            save_all=True,
+            append_images=frames_4[1:],
+            duration=100,
+            loop=0,
+        )
+
+        frames_5 = [
+            Image.new("RGB", (32, 32), color=(i * 40, 255 - i * 40, i * 20))
+            for i in range(5)
+        ]
+        gif_over_limit = BytesIO()
+        frames_5[0].save(
+            gif_over_limit,
+            format="GIF",
+            save_all=True,
+            append_images=frames_5[1:],
+            duration=100,
+            loop=0,
+        )
+
+        with patch("open_prices.proofs.utils.MAX_TOTAL_IMAGE_PIXELS", 4096):
+            ok_file = SimpleUploadedFile(
+                "within_limit.gif",
+                gif_within_limit.getvalue(),
+                content_type="image/gif",
+            )
+            ok_response = self.client.post(
+                self.url,
+                {**self.data, "file": ok_file},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+            )
+            self.assertEqual(ok_response.status_code, 201)
+
+            with patch(
+                "open_prices.proofs.utils.ImageSequence.Iterator"
+            ) as mock_iter:
+                over_file = SimpleUploadedFile(
+                    "over_limit.gif",
+                    gif_over_limit.getvalue(),
+                    content_type="image/gif",
+                )
+                over_response = self.client.post(
+                    self.url,
+                    {**self.data, "file": over_file},
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(over_response.status_code, 400)
+                self.assertEqual(
+                    over_response.data,
+                    {"file": ["Invalid or corrupted image file."]},
+                )
+                mock_iter.assert_not_called()
+
+    def test_proof_upload_variable_size_tiff_and_malformed_page_tiff(self):
+        # Valid 2-page TIFF with variable page sizes: 64x64 + 16x16 = 4352 <= 5000
+        # (would falsely fail naive width * height * n_frames = 64 * 64 * 2 = 8192).
+        tiff_buf = BytesIO()
+        page_1 = Image.new("RGB", (64, 64), color="red")
+        page_2 = Image.new("RGB", (16, 16), color="blue")
+        page_1.save(tiff_buf, format="TIFF", save_all=True, append_images=[page_2])
+
+        with patch("open_prices.proofs.utils.MAX_TOTAL_IMAGE_PIXELS", 5000):
+            ok_tiff = SimpleUploadedFile(
+                "variable_pages.tiff",
+                tiff_buf.getvalue(),
+                content_type="image/tiff",
+            )
+            ok_response = self.client.post(
+                self.url,
+                {**self.data, "file": ok_tiff},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+            )
+            self.assertEqual(ok_response.status_code, 201)
+
+        # Malformed 2-page TIFF where page 2 lacks ImageWidth (tag 256):
+        # Pillow raises TypeError("Missing dimensions") during n_frames access.
+        # Build minimal little-endian 2-IFD TIFF: IFD1 valid, IFD2 omits ImageWidth.
+        single_buf = BytesIO()
+        Image.new("L", (4, 4), color=128).save(single_buf, format="TIFF")
+        raw = bytearray(single_buf.getvalue())
+        first_ifd = int.from_bytes(raw[4:8], "little")
+        num_entries = int.from_bytes(raw[first_ifd : first_ifd + 2], "little")
+        next_ifd_ptr_pos = first_ifd + 2 + num_entries * 12
+        ifd2_offset = len(raw)
+        raw[next_ifd_ptr_pos : next_ifd_ptr_pos + 4] = ifd2_offset.to_bytes(
+            4, "little"
+        )
+        # IFD2 with 1 entry: ImageLength (257), SHORT (3), count=1, value=4; no ImageWidth (256)
+        raw.extend((1).to_bytes(2, "little"))
+        raw.extend(struct.pack("<HHII", 257, 3, 1, 4))
+        raw.extend((0).to_bytes(4, "little"))
+
+        malformed_tiff = SimpleUploadedFile(
+            "missing_width_page2.tiff",
+            bytes(raw),
+            content_type="image/tiff",
+        )
+        bad_response = self.client.post(
+            self.url,
+            {**self.data, "file": malformed_tiff},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(bad_response.status_code, 400)
+        self.assertEqual(
+            bad_response.data,
+            {"file": ["Invalid or corrupted image file."]},
+        )
+
+    def test_proof_upload_storage_oserror_propagates(self):
+        with patch(
+            "open_prices.api.proofs.views.store_file",
+            side_effect=OSError("No space left on device"),
+        ):
+            with self.assertRaises(OSError):
+                self.client.post(
+                    self.url,
+                    {**self.data, "file": create_fake_image(color="green")},
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
 
     def test_proof_create_anonymous(self):
         response = self.client.post(self.url, self.data)
@@ -1074,6 +1279,19 @@ class ProofDraftUploadApiTest(TestCase):
         self.assertEqual(response.data["draft"], True)
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
         self.assertEqual(response.data["type"], proof_constants.TYPE_RECEIPT)
+
+    def test_proof_draft_upload_invalid_image_content_rejected(self):
+        invalid_file = SimpleUploadedFile(
+            "notimage.jpg", b"this is not an image", content_type="image/jpeg"
+        )
+        data = {**self.data, "file": invalid_file}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"file": ["Invalid or corrupted image file."]})
 
 
 class ProofDraftPartialUpdateApiTest(TestCase):

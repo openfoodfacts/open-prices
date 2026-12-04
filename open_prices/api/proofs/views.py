@@ -58,6 +58,7 @@ from open_prices.proofs.constants import TYPE_RECEIPT
 from open_prices.proofs.ml.price_tags import extract_from_price_tag
 from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
 from open_prices.proofs.utils import (
+    InvalidImageFileError,
     compute_file_md5,
     save_anonymized_receipt,
     store_file,
@@ -73,7 +74,13 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             status=status.HTTP_400_BAD_REQUEST,
         )
     # NOTE: image will be stored even if the proof serializer fails...
-    file_path, mimetype, image_thumb_path = store_file(file)
+    try:
+        file_path, mimetype, image_thumb_path = store_file(file)
+    except InvalidImageFileError:
+        return Response(
+            {"file": ["Invalid or corrupted image file."]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     image_md5_hash = compute_file_md5(file)
     proof_create_data = {
         "file_path": file_path,
