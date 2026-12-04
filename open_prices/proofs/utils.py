@@ -121,6 +121,12 @@ def generate_thumbnail(
         )
 
 
+# Match Pillow's default single-frame pixel limit (~89.5M pixels) across all
+# frames combined so multi-frame uploads cannot tie up workers decoding
+# billions of pixels.
+MAX_TOTAL_IMAGE_PIXELS = Image.MAX_IMAGE_PIXELS or 89_478_485
+
+
 class InvalidImageFileError(ValueError):
     """Raised when an uploaded image fails integrity or decoding validation."""
 
@@ -149,7 +155,14 @@ def store_file(
                 img.verify()
             file.seek(0)
             with Image.open(file) as img:
+                frame_count = getattr(img, "n_frames", 1)
+                if img.width * img.height * frame_count > MAX_TOTAL_IMAGE_PIXELS:
+                    raise ValueError("Image exceeds maximum total pixel limit.")
+                decoded_pixels = 0
                 for frame in ImageSequence.Iterator(img):
+                    decoded_pixels += frame.width * frame.height
+                    if decoded_pixels > MAX_TOTAL_IMAGE_PIXELS:
+                        raise ValueError("Image exceeds maximum total pixel limit.")
                     frame.load()
         except (
             UnidentifiedImageError,

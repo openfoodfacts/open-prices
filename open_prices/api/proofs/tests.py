@@ -534,6 +534,68 @@ class ProofUploadApiTest(TestCase):
                     response.data, {"file": ["Invalid or corrupted image file."]}
                 )
 
+    def test_proof_upload_multiframe_pixel_limit_rejected_before_decode(self):
+        frames_4 = [
+            Image.new("RGB", (32, 32), color=(i * 40, 255 - i * 40, i * 20))
+            for i in range(4)
+        ]
+        gif_within_limit = BytesIO()
+        frames_4[0].save(
+            gif_within_limit,
+            format="GIF",
+            save_all=True,
+            append_images=frames_4[1:],
+            duration=100,
+            loop=0,
+        )
+
+        frames_5 = [
+            Image.new("RGB", (32, 32), color=(i * 40, 255 - i * 40, i * 20))
+            for i in range(5)
+        ]
+        gif_over_limit = BytesIO()
+        frames_5[0].save(
+            gif_over_limit,
+            format="GIF",
+            save_all=True,
+            append_images=frames_5[1:],
+            duration=100,
+            loop=0,
+        )
+
+        with patch("open_prices.proofs.utils.MAX_TOTAL_IMAGE_PIXELS", 4096):
+            ok_file = SimpleUploadedFile(
+                "within_limit.gif",
+                gif_within_limit.getvalue(),
+                content_type="image/gif",
+            )
+            ok_response = self.client.post(
+                self.url,
+                {**self.data, "file": ok_file},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+            )
+            self.assertEqual(ok_response.status_code, 201)
+
+            with patch(
+                "open_prices.proofs.utils.ImageSequence.Iterator"
+            ) as mock_iter:
+                over_file = SimpleUploadedFile(
+                    "over_limit.gif",
+                    gif_over_limit.getvalue(),
+                    content_type="image/gif",
+                )
+                over_response = self.client.post(
+                    self.url,
+                    {**self.data, "file": over_file},
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(over_response.status_code, 400)
+                self.assertEqual(
+                    over_response.data,
+                    {"file": ["Invalid or corrupted image file."]},
+                )
+                mock_iter.assert_not_called()
+
     def test_proof_upload_storage_oserror_propagates(self):
         with patch(
             "open_prices.api.proofs.views.store_file",
