@@ -159,6 +159,27 @@ def remove_nul_characters(value):
     return value
 
 
+# HTML entities added by Product Opener to the text fields when a product is saved
+# (remove_tags_and_quote, see openfoodfacts/openfoodfacts-server#1769)
+# "&" is not encoded by Product Opener: "&amp;" is left as is
+PRODUCT_OPENER_HTML_ENTITIES = {"&quot;": '"', "&lt;": "<", "&gt;": ">"}
+
+
+def unescape_html_entities(value):
+    """Decode the HTML entities added by Product Opener, in a string or in the strings of a list.
+
+    Product Opener encodes them when a product is saved, see remove_tags_and_quote:
+    https://github.com/openfoodfacts/openfoodfacts-server/blob/246c2a621a11ec5a94ee9e58933e2f8d29e42d44/lib/ProductOpener/Text.pm#L611-L626
+    """
+    if isinstance(value, str):
+        for entity, character in PRODUCT_OPENER_HTML_ENTITIES.items():
+            value = value.replace(entity, character)
+        return value
+    if isinstance(value, list):
+        return [unescape_html_entities(item) for item in value]
+    return value
+
+
 def build_product_dict(product: JSONType, flavor) -> JSONType:
     from open_prices.products.models import Product
 
@@ -191,8 +212,9 @@ def build_product_dict(product: JSONType, flavor) -> JSONType:
     if not product_dict.get("unique_scans_n"):
         product_dict["unique_scans_n"] = 0
     # remove NUL characters (some OxF products have them, PostgreSQL rejects them)
+    # & decode the HTML entities stored by Product Opener (e.g. &quot;)
     for key, value in product_dict.items():
-        product_dict[key] = remove_nul_characters(value)
+        product_dict[key] = unescape_html_entities(remove_nul_characters(value))
 
     return product_dict
 
