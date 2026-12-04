@@ -594,6 +594,95 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
 
+        # Test online stores deduplication (issue #1474):
+        # Two online locations without OSM identifiers
+        location_online_a = LocationFactory(
+            type=location_constants.TYPE_ONLINE,
+            website_url="https://store-a.example.com",
+        )
+        location_online_b = LocationFactory(
+            type=location_constants.TYPE_ONLINE,
+            website_url="https://store-b.example.com",
+        )
+
+        online_data_a = {
+            "type": proof_constants.TYPE_RECEIPT,
+            "currency": "EUR",
+            "date": "2024-06-30",
+            "location_id": location_online_a.id,
+            "file": create_fake_image(color="blue"),
+        }
+        response_online_a = self.client.post(
+            self.url,
+            online_data_a,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_online_a.status_code, 201)
+        proof_online_a_id = response_online_a.data["id"]
+
+        # Same image uploaded for a different online store (store B) => must NOT be treated as duplicate
+        online_data_b = {
+            **online_data_a,
+            "location_id": location_online_b.id,
+            "file": create_fake_image(color="blue"),
+        }
+        response_online_b = self.client.post(
+            self.url,
+            online_data_b,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_online_b.status_code, 201)
+        self.assertNotEqual(response_online_b.data["id"], proof_online_a_id)
+
+        # Same image uploaded again for store A => SHOULD be treated as duplicate
+        online_data_a_dup = {
+            **online_data_a,
+            "file": create_fake_image(color="blue"),
+        }
+        response_online_a_dup = self.client.post(
+            self.url,
+            online_data_a_dup,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_online_a_dup.status_code, 200)
+        self.assertEqual(response_online_a_dup.data["id"], proof_online_a_id)
+        self.assertEqual(response_online_a_dup.data.get("detail"), "duplicate")
+
+        # Invalid OSM location payload matching an existing proof must return 400
+        # instead of being treated as a duplicate
+        osm_location = Location.objects.get(
+            osm_id=LOCATION_OSM_NODE_652825274["osm_id"],
+            osm_type=LOCATION_OSM_NODE_652825274["osm_type"],
+        )
+        invalid_osm_dup = {
+            **data_1,
+            "file": create_fake_image(color="black"),
+            "location_id": osm_location.id,
+        }
+        invalid_osm_dup.pop("location_osm_id")
+        invalid_osm_dup.pop("location_osm_type")
+        response_invalid_osm = self.client.post(
+            self.url,
+            invalid_osm_dup,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_invalid_osm.status_code, 400)
+        self.assertIn("location", response_invalid_osm.data)
+
+        # Online location with unexpected OSM id must also return 400
+        invalid_online_dup = {
+            **online_data_a,
+            "file": create_fake_image(color="blue"),
+            "location_osm_id": 652825274,
+        }
+        response_invalid_online = self.client.post(
+            self.url,
+            invalid_online_dup,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response_invalid_online.status_code, 400)
+        self.assertIn("location_osm_id", response_invalid_online.data)
+
     def test_proof_create_history(self):
         response = self.client.post(
             self.url,
