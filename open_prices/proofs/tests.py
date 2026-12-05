@@ -60,6 +60,11 @@ from open_prices.proofs.ml.price_tags import (
     run_and_save_price_tag_extraction,
 )
 from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
+from open_prices.proofs.ml.receipt_location import (
+    get_location_suggestions,
+    get_user_location_counts,
+    normalize,
+)
 from open_prices.proofs.ml.receipts import (
     RECEIPT_IMAGE_MAX_SIZE,
     RECEIPT_SCHEMA_VERSION,
@@ -2298,6 +2303,178 @@ class RunAndSaveReceiptExtractionPredictionTest(TestCase):
             create_receipt_items_from_proof_prediction(self.proof, proof_prediction),
             [],
         )
+
+
+class ReceiptLocationSuggestionsTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.location_carrefour_market = LocationFactory(
+            osm_name="Carrefour Market",
+            osm_brand="Carrefour",
+            osm_display_name="Carrefour Market, 12, Rue Gambetta, Grenoble, 38000, France",
+        )
+        cls.location_carrefour_city = LocationFactory(
+            osm_name="Carrefour City",
+            osm_brand="Carrefour",
+            osm_display_name="Carrefour City, 5, Avenue Alsace, Grenoble, 38000, France",
+        )
+        cls.location_monoprix = LocationFactory(
+            osm_name="Monoprix",
+            osm_brand="Monoprix",
+            osm_display_name="Monoprix, 3, Rue du Midi, Grenoble, 38000, France",
+        )
+        cls.location_lidl = LocationFactory(osm_name="Lidl", osm_brand="Lidl")
+        cls.location_online = LocationFactory(type=location_constants.TYPE_ONLINE)
+        # user_1 history: carrefour market x1, carrefour city x1, monoprix x2, online x1
+        for location in [
+            cls.location_carrefour_market,
+            cls.location_carrefour_city,
+            cls.location_monoprix,
+            cls.location_monoprix,
+        ]:
+            cls.create_proof("user_1", location)
+        ProofFactory(
+            owner="user_1",
+            location_id=cls.location_online.id,
+            location_osm_id=None,
+            location_osm_type=None,
+        )
+        # user_2 history: lidl
+        cls.create_proof("user_2", cls.location_lidl)
+        # the receipt (no location yet)
+        cls.proof_receipt = ProofFactory(
+            owner="user_1", type=proof_constants.TYPE_RECEIPT
+        )
+
+    @classmethod
+    def create_proof(cls, owner, location, **kwargs):
+        return ProofFactory(
+            owner=owner,
+            location_osm_id=location.osm_id,
+            location_osm_type=location.osm_type,
+            **kwargs,
+        )
+
+    def test_normalize(self):
+        self.assertEqual(normalize(None), "")
+        self.assertEqual(normalize("  E.Leclerc   DRIVE "), "e leclerc drive")
+        self.assertEqual(normalize("Géant Casino"), "geant casino")
+        self.assertEqual(normalize("ΆλφαΜέγα"), "αλφαμεγα")  # non-latin kept
+
+    def test_get_user_location_counts(self):
+        counts = get_user_location_counts(self.proof_receipt)
+        # other users & online locations are ignored
+        self.assertEqual(
+            dict(counts),
+            {
+                self.location_carrefour_market.id: 1,
+                self.location_carrefour_city.id: 1,
+                self.location_monoprix.id: 2,
+            },
+        )
+        # the proof itself is ignored
+        proof = self.create_proof("user_3", self.location_lidl)
+        self.assertEqual(get_user_location_counts(proof), {})
+        # anonymous user: no history
+        proof_anonymous = ProofFactory(owner=settings.ANONYMOUS_USER_ID)
+        self.create_proof(settings.ANONYMOUS_USER_ID, self.location_lidl)
+        self.assertEqual(get_user_location_counts(proof_anonymous), {})
+
+    def test_get_user_location_counts_before(self):
+        proof_old = self.create_proof(
+            "user_4",
+            self.location_lidl,
+            created=timezone.now() - timedelta(days=10),
+        )
+        self.create_proof("user_4", self.location_monoprix)
+        proof_receipt = ProofFactory(owner="user_4")
+        self.assertEqual(len(get_user_location_counts(proof_receipt)), 2)
+        self.assertEqual(
+            dict(
+                get_user_location_counts(
+                    proof_receipt, before=timezone.now() - timedelta(days=1)
+                )
+            ),
+            {proof_old.location_id: 1},
+        )
+
+    def test_get_location_suggestions_exact_name(self):
+        suggestions = get_location_suggestions(
+            self.proof_receipt, {"store_name": "CARREFOUR MARKET"}
+        )
+        self.assertEqual(len(suggestions), 3)
+        self.assertEqual(
+            suggestions[0]["location_id"], self.location_carrefour_market.id
+        )
+        self.assertEqual(suggestions[0]["score"], 1.0)
+        self.assertEqual(suggestions[0]["sources"], ["user"])
+        scores = [suggestion["score"] for suggestion in suggestions]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_get_location_suggestions_brand_and_address(self):
+        # same brand for both Carrefour: the address makes the difference
+        suggestions = get_location_suggestions(
+            self.proof_receipt,
+            {"store_name": "CARREFOUR", "store_address": "5 avenue Alsace"},
+        )
+        self.assertEqual(suggestions[0]["location_id"], self.location_carrefour_city.id)
+        self.assertEqual(
+            suggestions[1]["location_id"], self.location_carrefour_market.id
+        )
+
+    def test_get_location_suggestions_without_store_details(self):
+        # no store details: the location used the most by the user first
+        suggestions = get_location_suggestions(self.proof_receipt, {})
+        self.assertEqual(suggestions[0]["location_id"], self.location_monoprix.id)
+        self.assertEqual(suggestions[0]["score"], 0)
+
+    def test_get_location_suggestions_limit(self):
+        suggestions = get_location_suggestions(
+            self.proof_receipt, {"store_name": "Monoprix"}, limit=2
+        )
+        self.assertEqual(len(suggestions), 2)
+        self.assertEqual(suggestions[0]["location_id"], self.location_monoprix.id)
+
+    def test_get_location_suggestions_without_user_history(self):
+        proof = ProofFactory(owner="user_5", type=proof_constants.TYPE_RECEIPT)
+        self.assertEqual(get_location_suggestions(proof, {"store_name": "Lidl"}), [])
+
+    def test_run_and_save_receipt_extraction_prediction(self):
+        image = np.zeros((10, 10, 3), dtype=np.uint8)
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={"store_name": "Monoprix", "items": []},
+        ):
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                image, self.proof_receipt
+            )
+        self.assertEqual(
+            proof_prediction.data["schema_version"], RECEIPT_SCHEMA_VERSION
+        )
+        self.assertEqual(len(proof_prediction.data["predicted_locations"]), 3)
+        self.assertEqual(
+            proof_prediction.data["predicted_locations"][0]["location_id"],
+            self.location_monoprix.id,
+        )
+
+    def test_run_and_save_receipt_extraction_prediction_suggestions_error(self):
+        # an error in the location suggestions doesn't prevent saving the prediction
+        image = np.zeros((10, 10, 3), dtype=np.uint8)
+        with (
+            unittest.mock.patch(
+                "open_prices.proofs.ml.receipts.extract_from_receipt",
+                return_value={"store_name": "Monoprix", "items": []},
+            ),
+            unittest.mock.patch(
+                "open_prices.proofs.ml.receipts.get_location_suggestions",
+                side_effect=Exception("error"),
+            ),
+        ):
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                image, self.proof_receipt
+            )
+        self.assertEqual(proof_prediction.data["store_name"], "Monoprix")
+        self.assertNotIn("predicted_locations", proof_prediction.data)
 
 
 class ReceiptItemQuerySetTest(TestCase):
