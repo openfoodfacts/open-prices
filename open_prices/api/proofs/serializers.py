@@ -58,12 +58,28 @@ class ProofFullSerializer(ProofSerializer):
 class ProofUploadSerializer(serializers.ModelSerializer):
     file = serializers.FileField(required=True, use_url=False)
     location_id = serializers.PrimaryKeyRelatedField(
-        queryset=Location.objects.all(), source="location", required=False
+        queryset=Location.objects.all(),
+        source="location",
+        required=False,
+        help_text="The Open Prices location id. Can be passed alone: "
+        "`location_osm_id` & `location_osm_type` are then filled from the location.",
     )
 
     class Meta:
         model = Proof
         fields = ["file"] + Proof.CREATE_FIELDS
+        extra_kwargs = {
+            "location_osm_id": {
+                "help_text": "The OpenStreetMap id of the shop. Must be passed "
+                "together with `location_osm_type` (the location is created if "
+                "unknown). If `location_id` is also passed, must match it."
+            },
+            "location_osm_type": {
+                "help_text": "The OpenStreetMap type of the shop. Must be passed "
+                "together with `location_osm_id`. If `location_id` is also passed, "
+                "must match it."
+            },
+        }
 
 
 class ProofDraftUploadSerializer(serializers.ModelSerializer):
@@ -110,6 +126,20 @@ class ProofCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Proof
         fields = Proof.FILE_FIELDS + Proof.CREATE_FIELDS
+
+    def validate(self, attrs):
+        location = attrs.get("location")
+        if (
+            location
+            and attrs.get("location_osm_id") is None
+            and attrs.get("location_osm_type") is None
+        ):
+            # only location_id passed: fill the osm fields from the location,
+            # so they are stored on the proof (needed for the duplicate check,
+            # and for the proof-price consistency checks)
+            attrs["location_osm_id"] = location.osm_id
+            attrs["location_osm_type"] = location.osm_type
+        return super().validate(attrs)
 
 
 class ProofUpdateSerializer(serializers.ModelSerializer):

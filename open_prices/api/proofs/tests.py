@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
@@ -494,27 +495,119 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"]["id"], location_osm.id)
-        # with just location_id (OSM): NOK
+        # with location_id & mismatching location_osm_id: NOK
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": create_fake_image(color="blue"),
+                "location_id": location_osm.id,
+                "location_osm_id": 123456,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        # with just location_id (OSM): OK, osm fields filled from the location
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
         response = self.client.post(
             self.url,
-            {**data, "location_id": location_osm.id},
+            {
+                **data,
+                "file": create_fake_image(color="red"),
+                "location_id": location_osm.id,
+            },
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["location"]["id"], location_osm.id)
+        self.assertEqual(response.data["location_osm_id"], location_osm.osm_id)
+        self.assertEqual(response.data["location_osm_type"], location_osm.osm_type)
         # with just location_id (ONLINE): OK
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
         response = self.client.post(
             self.url,
-            {**data, "location_id": location_online.id},
+            {
+                **data,
+                "file": create_fake_image(color="green"),
+                "location_id": location_online.id,
+            },
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"]["id"], location_online.id)
+        self.assertEqual(response.data["location_osm_id"], None)
+        self.assertEqual(response.data["location_osm_type"], None)
+
+    def test_proof_create_with_location_id_only_duplicate(self):
+        location_osm = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        data = self.data.copy()
+        del data["location_osm_id"]
+        del data["location_osm_type"]
+        response = self.client.post(
+            self.url,
+            {
+                **data,
+                "file": create_fake_image(color="yellow"),
+                "location_id": location_osm.id,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        proof_id = response.data["id"]
+        # same image & location (passed with location_id only): duplicate
+        response = self.client.post(
+            self.url,
+            {
+                **data,
+                "file": create_fake_image(color="yellow"),
+                "location_id": location_osm.id,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], proof_id)
+        self.assertEqual(response.data.get("detail"), "duplicate")
+
+    def test_proof_create_with_location_id_only_then_add_price(self):
+        location_osm = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        data = self.data.copy()
+        del data["location_osm_id"]
+        del data["location_osm_type"]
+        response = self.client.post(
+            self.url,
+            {
+                **data,
+                "file": create_fake_image(color="purple"),
+                "location_id": location_osm.id,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        proof = Proof.objects.get(id=response.data["id"])
+        price_kwargs = {
+            "proof_id": proof.id,
+            "owner": proof.owner,
+            "date": proof.date,
+            "currency": proof.currency,
+        }
+        # price at the same location: OK
+        PriceFactory(
+            **price_kwargs,
+            location_osm_id=location_osm.osm_id,
+            location_osm_type=location_osm.osm_type,
+        )
+        # price at another location: NOK (proof-price consistency check)
+        self.assertRaises(
+            ValidationError,
+            PriceFactory,
+            **price_kwargs,
+            location_osm_id=123456,
+            location_osm_type=location_constants.OSM_TYPE_NODE,
+        )
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [
