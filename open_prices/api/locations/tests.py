@@ -127,14 +127,35 @@ class LocationListFilterApiTest(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.url = reverse("api:locations-list")
-        LocationFactory(**LOCATION_OSM_NODE_652825274, osm_address_country_code="FR")
-        LocationFactory(**LOCATION_OSM_NODE_6509705997, osm_address_country_code="FR")
-        LocationFactory(
+        cls.location_osm_1 = LocationFactory(
+            **LOCATION_OSM_NODE_652825274, osm_address_country_code="FR"
+        )
+        cls.location_osm_2 = LocationFactory(
+            **LOCATION_OSM_NODE_6509705997, osm_address_country_code="FR"
+        )
+        cls.location_osm_3 = LocationFactory(
             **LOCATION_OSM_WAY_872934393,
             osm_address_country_code="CH",
             tags=[location_constants.TAG_PRICE_TAG_BARCODE_INTERNAL],
         )
-        LocationFactory(**LOCATION_ONLINE_DECATHLON)
+        cls.location_online = LocationFactory(**LOCATION_ONLINE_DECATHLON)
+
+    def test_location_list_filter_by_id(self):
+        url = self.url + f"?id={self.location_osm_2.id}"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["items"][0]["id"], self.location_osm_2.id)
+        # id__in
+        url = self.url + f"?id__in={self.location_osm_1.id},{self.location_online.id}"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 2)
+        self.assertEqual(
+            {item["id"] for item in response.data["items"]},
+            {self.location_osm_1.id, self.location_online.id},
+        )
+        url = self.url + "?id__in=999"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 0)
 
     def test_location_list_filter_by_type(self):
         url = self.url + "?type=ONLINE"
@@ -149,6 +170,15 @@ class LocationListFilterApiTest(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.data["total"], 1)
         self.assertEqual(response.data["items"][0]["osm_name"], "Monoprix")
+
+    def test_location_list_filter_by_osm_brand(self):
+        url = self.url + "?osm_brand=Monoprix"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["items"][0]["osm_brand"], "Monoprix")
+        url = self.url + "?osm_brand=Mono"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 0)
 
     def test_location_list_filter_by_osm_type(self):
         url = self.url + "?osm_type=NODE"
