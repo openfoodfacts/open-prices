@@ -54,4 +54,12 @@ class LocationFilter(django_filters.FilterSet):
     class Meta:
         model = Location
         form = LocationFilterForm
-        fields = ["type", "osm_type", "osm_tag_key", "osm_tag_value", "price_count"]
+        fields = {
+            "id": ["exact", "in"],
+            "type": ["exact"],
+            "osm_type": ["exact"],
+            "osm_tag_key": ["exact"],
+            "osm_tag_value": ["exact"],
+            "osm_brand": ["exact"],
+            "price_count": ["exact"],
+        }
