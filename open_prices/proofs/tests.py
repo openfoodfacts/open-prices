@@ -57,6 +57,7 @@ from open_prices.proofs.ml.price_tags import (
     run_and_save_price_tag_classification_from_id,
     run_and_save_price_tag_detection,
     run_and_save_price_tag_extraction,
+    update_price_tag_extraction,
 )
 from open_prices.proofs.ml.receipt_anonymization import (
     AnonymizationResult,
@@ -1443,6 +1444,44 @@ class MLModelTest(TestCase):
         )
 
 
+class PriceTagExtractionNotReadyForLLMProcessingTest(TestCase):
+    def setUp(self):
+        # a real image: the extraction would otherwise stop before the model
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        file_path = Path(tmp_dir.name) / "1.jpg"
+        cv2.imwrite(file_path.as_posix(), np.zeros((100, 100, 3), dtype=np.uint8))
+        self.proof = ProofFactory(
+            file_path=file_path,
+            type=proof_constants.TYPE_PRICE_TAG,
+            ready_for_llm_processing=False,
+        )
+        self.price_tag = PriceTagFactory(
+            proof=self.proof, bounding_box=[0.5, 0.5, 1.0, 1.0]
+        )
+
+    def test_run_and_save_price_tag_extraction(self):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.price_tags.extract_from_price_tag"
+        ) as mock_extract:
+            self.assertIsNone(run_and_save_price_tag_extraction(self.price_tag))
+        mock_extract.assert_not_called()
+
+    def test_update_price_tag_extraction(self):
+        PriceTagPrediction.objects.create(
+            price_tag=self.price_tag,
+            type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+            model_name="gemini",
+            model_version="1",
+            data={},
+        )
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.price_tags.extract_from_price_tag"
+        ) as mock_extract:
+            self.assertIsNone(update_price_tag_extraction(self.price_tag.id))
+        mock_extract.assert_not_called()
+
+
 class LabelSelectedPriceTest(TestCase):
     def build_label(self, type, prices):
         return Label(
@@ -2293,6 +2332,14 @@ class RunAndSaveReceiptExtractionPredictionTest(TestCase):
 
     def test_not_a_receipt(self):
         proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+
+    def test_not_ready_for_llm_processing(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+        )
         proof_prediction, mock_extract_from_receipt = self.run_extraction(proof)
         self.assertIsNone(proof_prediction)
         mock_extract_from_receipt.assert_not_called()
