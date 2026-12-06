@@ -3032,3 +3032,22 @@ class ProofMLSignalTest(TestCase):
     @override_settings(ENABLE_ML_PREDICTIONS=False)
     def test_ml_predictions_disabled(self):
         self.assertEqual(self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT), [])
+
+
+@override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
+class PriceTagMLSignalTest(TestCase):
+    def get_queued_tasks(self):
+        with unittest.mock.patch(
+            "open_prices.proofs.models.async_task"
+        ) as mock_async_task:
+            PriceTagFactory(proof=ProofFactory(type=proof_constants.TYPE_PRICE_TAG))
+        return [call.args[0].split(".")[-1] for call in mock_async_task.call_args_list]
+
+    def test_price_tag(self):
+        queued_tasks = self.get_queued_tasks()
+        self.assertIn("run_and_save_price_tag_classification_from_id", queued_tasks)
+        self.assertIn("run_and_save_price_tag_extraction_from_id", queued_tasks)
+
+    @override_settings(ENABLE_ML_PREDICTIONS=False)
+    def test_ml_predictions_disabled(self):
+        self.assertEqual(self.get_queued_tasks(), [])
