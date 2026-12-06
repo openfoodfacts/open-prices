@@ -40,7 +40,7 @@ class PriceViewSet(
     serializer_class = PriceFullSerializer  # see get_serializer_class
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_class = PriceFilter
-    ordering_fields = ["id", "price", "date", "created"]
+    ordering_fields = ["id", "price", "date", "created", "product__proof_count"]
     ordering = ["id"]
 
     def get_authenticators(self):
