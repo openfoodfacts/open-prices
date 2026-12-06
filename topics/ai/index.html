@@ -1540,7 +1540,7 @@
 </tr>
 <tr>
 <td>Receipt extraction</td>
-<td>extracts the shop, date, total, printed article count &amp; items (schema 2.2, image resized to 2048px, &amp; sent with the <code>ULTRA_HIGH</code> media resolution if tall (height/width ≥ 2.5): long receipts are hard to read otherwise)</td>
+<td>extracts the shop, date, total, printed article count &amp; items (schema 2.2, image resized to 2048px, &amp; sent with the <code>ULTRA_HIGH</code> media resolution if tall (height/width ≥ 2.5): long receipts are hard to read otherwise). Then suggests locations (<code>predicted_locations</code>: the locations of the user's previous receipts, ranked by similarity with the extracted shop name &amp; address)</td>
 <td><code>RECEIPT</code> proofs</td>
 <td>Gemini</td>
 <td><code>ProofPrediction</code> (<code>RECEIPT_EXTRACTION</code>)</td>
