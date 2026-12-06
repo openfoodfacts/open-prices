@@ -3047,6 +3047,41 @@ class RunMLModelsCommandTest(TestCase):
         mock_detection.assert_not_called()
         mock_receipt_extraction.assert_called_once_with(None, proof)
 
+    def test_llm_models_skip_proofs_not_ready_for_llm_processing(self):
+        receipt_proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+        )
+        price_tag_proof = ProofFactory(
+            type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+        )
+        price_tag = PriceTagFactory(proof=price_tag_proof)
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_detection"
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_classification_from_id"
+            ) as mock_price_tag_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_extraction"
+            ) as mock_price_tag_extraction,
+        ):
+            management.call_command(
+                "run_ml_models", "--apply", "--delay", "0", stdout=io.StringIO()
+            )
+        # our own models still run
+        mock_classification.assert_any_call(None, receipt_proof)
+        mock_price_tag_classification.assert_called_once_with(price_tag.id)
+        # the LLM models are skipped
+        mock_receipt_extraction.assert_not_called()
+        mock_price_tag_extraction.assert_not_called()
+
 
 @override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
 class ProofMLSignalTest(TestCase):
