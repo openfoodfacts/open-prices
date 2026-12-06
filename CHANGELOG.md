@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.123.0](https://github.com/openfoodfacts/open-prices/compare/v1.122.0...v1.123.0) (2026-12-06)
+
+
+### Features
+
+* **Locations:** API: new filters by id (exact & in) and osm_brand (exact) ([#1637](https://github.com/openfoodfacts/open-prices/issues/1637)) ([7deaed3](https://github.com/openfoodfacts/open-prices/commit/7deaed35df670bddfea2308c587202ce1a9a794f))
+* **ML:** Receipt predictions: schema 2.2: null for unknown values, new item_count field, higher image resolution for tall receipts ([#1640](https://github.com/openfoodfacts/open-prices/issues/1640)) ([d015edf](https://github.com/openfoodfacts/open-prices/commit/d015edf765a90ae8b44775d2615dd64147779b23))
+* **Proofs:** Receipt predictions: suggest locations (from the locations already used by the user) ([#1642](https://github.com/openfoodfacts/open-prices/issues/1642)) ([e7585f0](https://github.com/openfoodfacts/open-prices/commit/e7585f0094f56bacf5a8a32e0da0665a7f068260))
+
+
+### Bug Fixes
+
+* **Price Tags:** ML: also disable the price tag models with the ENABLE_ML_PREDICTIONS setting ([#1646](https://github.com/openfoodfacts/open-prices/issues/1646)) ([f7a46fe](https://github.com/openfoodfacts/open-prices/commit/f7a46fe255553b2060d5f8afaa791533b8df0cb0))
+
+
+### Technical
+
+* **ML:** Receipt predictions: extract the product code lookup, check the prediction type. new Location.is_organic_only property ([#1639](https://github.com/openfoodfacts/open-prices/issues/1639)) ([781a149](https://github.com/openfoodfacts/open-prices/commit/781a149dfb6a74e1a4825870bb4de482cd04ab06))
+* **Proofs:** ML: one post_save signal per proof model, drop the ml/__init__.py dispatcher ([#1644](https://github.com/openfoodfacts/open-prices/issues/1644)) ([ec74587](https://github.com/openfoodfacts/open-prices/commit/ec745875c8e66e365364de802fe231e69bca211e))
+* **Proofs:** Receipts: create the receipt items of draft proofs once finalized (with their location) ([#1645](https://github.com/openfoodfacts/open-prices/issues/1645)) ([17489bb](https://github.com/openfoodfacts/open-prices/commit/17489bb3eab8b16c5543c6d60120dd2aca17f2c7))
+
 ## [1.122.0](https://github.com/openfoodfacts/open-prices/compare/v1.121.2...v1.122.0) (2026-12-04)
 
 
