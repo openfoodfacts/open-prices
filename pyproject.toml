@@ -17,7 +17,7 @@ dependencies = [
   "django-q2==1.10.0",
   "django-simple-history==3.11.0",
   "django-solo==2.5.1",
-  "djangorestframework==3.18.2",
+  "djangorestframework==3.18.3",
   "drf-spectacular==0.29.0",
   "google-genai>=1.56.0,<1.57.0",
   "gunicorn>=23.0.0,<24.0.0",
