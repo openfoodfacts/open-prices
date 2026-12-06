@@ -225,12 +225,12 @@ class Proof(models.Model):
         null=True,
     )
 
-    ready_for_price_tag_validation = models.BooleanField(default=False)
     ready_for_llm_processing = models.BooleanField(
         default=True,
         help_text="Whether the LLM models (receipt extraction & anonymization, "
         "price tag extraction) can run on the proof image (user choice).",
     )
+    ready_for_price_tag_validation = models.BooleanField(default=False)
 
     owner_consumption = models.BooleanField(blank=True, null=True)
     owner_comment = models.TextField(blank=True, null=True)
