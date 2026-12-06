@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from open_prices.common import utils
 from open_prices.prices import constants as price_constants
 from open_prices.prices.models import Price
-from open_prices.proofs.models import PriceTag, ReceiptItem
+from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
 
 logger = logging.getLogger(__name__)
 
@@ -427,6 +427,26 @@ def open_image_cv2(image_path: str | Path, rgb: bool = False) -> np.ndarray:
     if rgb:
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)  # type: ignore
     return image  # type: ignore
+
+
+PROOF_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def open_proof_image_cv2(proof: Proof) -> np.ndarray | None:
+    """Open the image of a proof using OpenCV, to run the ML models on it.
+
+    :param proof: the Proof instance
+    :return: the image as a numpy array (uint8, in BGR format), or None if the
+        file is missing or not a supported image type
+    """
+    file_path_full = proof.file_path_full
+    if file_path_full is None or not Path(file_path_full).exists():
+        logger.error("Proof file not found: %s", file_path_full)
+        return None
+    if Path(file_path_full).suffix not in PROOF_IMAGE_SUFFIXES:
+        logger.debug("Skipping %s, not a supported image type", file_path_full)
+        return None
+    return open_image_cv2(file_path_full)
 
 
 def generate_image_thumbnail_cv2(

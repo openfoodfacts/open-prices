@@ -29,7 +29,7 @@ from open_prices.proofs.utils import (
     convert_image,
     crop_image,
     generate_image_thumbnail_cv2,
-    open_image_cv2,
+    open_proof_image_cv2,
 )
 
 from .common import DiscountType, RawCategory, Unit
@@ -726,7 +726,9 @@ def run_and_save_price_tag_detection(
             return None
 
     if image is None:
-        image = open_image_cv2(proof.file_path_full)
+        image = open_proof_image_cv2(proof)
+        if image is None:
+            return None
     result = detect_price_tags(image)
     detections = result.to_list()
     if detections:

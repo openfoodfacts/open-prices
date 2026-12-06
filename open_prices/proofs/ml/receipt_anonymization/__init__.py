@@ -14,7 +14,7 @@ from open_prices.proofs.models import Proof, ProofPrediction
 from open_prices.proofs.utils import (
     convert_image,
     generate_image_thumbnail_cv2,
-    open_image_cv2,
+    open_proof_image_cv2,
 )
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,9 @@ def run_and_save_receipt_anonymization_prediction(
             return None
 
     if image is None:
-        image = open_image_cv2(proof.file_path_full)
+        image = open_proof_image_cv2(proof)
+        if image is None:
+            return None
     # prediction may be None if the model failed to extract
     try:
         anonymization_result = anonymize_receipt(image, model=model)

@@ -147,18 +147,21 @@ make cli args='run_ocr --override'
 Sometimes, due to Triton or Gemini API being unavailable (or any other issue), ML models may fail to run. If you want to retry running the ML models, you can do so by running the following command:
 
 ```bash
-make cli args='run_ml_models'
+make cli args='run_ml_models --apply'
 ```
 
-This run the following models:
+Without `--apply`, the command runs in dry-run mode: it only prints the number of proofs & price tags to process.
+
+This runs the following models, on the proofs & price tags that don't have their prediction yet:
 
 - `proof_classification` (detect the proof type)
-- `price_tag_detection` (the object detection model that detects the spacial position of each price tag, only if the proof is a price tag)
-- `receipt_extraction` (Gemini extraction for receipt, if the proof is a receipt)
-- `price_tag_extraction` (Gemini extraction of price tags, if the proof is a price tag)
+- `proof_price_tag_detection` (the object detection model that detects the spacial position of each price tag, only if the proof is a price tag)
+- `proof_receipt_extraction` (Gemini extraction for receipt, if the proof is a receipt)
+- `price_tag_classification` (classify the price tag image, only on the price tags that existed before the command started: the new ones are processed by the `PriceTag` `post_save` signal)
+- `price_tag_extraction` (Gemini extraction of price tags, same as above)
 
-If you want to run only a specific model, you can do so by passing the model name with `--types` flag. You can pass multiple model names separated by commas. For example, to run only the `proof_classification` and `price_tag_detection` models, you can run:
+If you want to run only specific models, you can pass their names with the `--types` flag: only these models are run. You can pass multiple model names separated by commas. For example, to run only the `proof_classification` and `proof_price_tag_detection` models, you can run:
 
 ```bash
-make cli args='run_ml_models --types proof_classification,price_tag_detection'
+make cli args='run_ml_models --types proof_classification,proof_price_tag_detection --apply'
 ```

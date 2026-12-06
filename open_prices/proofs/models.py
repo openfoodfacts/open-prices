@@ -433,19 +433,78 @@ def proof_post_create_run_ocr(sender, instance, created, **kwargs):
             )
 
 
-@receiver(signals.post_save, sender=Proof)
-def proof_post_create_run_ml_models(sender, instance, created, **kwargs):
-    """
-    After saving a proof in DB, run ML models on it.
-    - type prediction
-    - price tags extraction
-    """
-    if not settings.TESTING and settings.ENABLE_ML_PREDICTIONS:
-        if created:
-            # Import here to avoid circular imports
-            from open_prices.proofs.ml import run_and_save_proof_prediction
+def proof_ml_enabled() -> bool:
+    return not settings.TESTING and settings.ENABLE_ML_PREDICTIONS
 
-            run_and_save_proof_prediction(proof=instance, run_async=True)
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_type_classification(sender, instance, created, **kwargs):
+    """
+    Run the proof type classification model (all proofs)
+    """
+    if proof_ml_enabled() and created:
+        async_task(
+            "open_prices.proofs.ml.classification.run_and_save_proof_type_prediction",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PROOF_ML,
+        )
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_price_tag_detection(sender, instance, created, **kwargs):
+    """
+    Run the price tag detection model (price tag proofs)
+    The detected price tags then get their own ML models run
+    (see price_tag_post_create_run_ml_models)
+    """
+    if (
+        proof_ml_enabled()
+        and created
+        and instance.type == proof_constants.TYPE_PRICE_TAG
+    ):
+        async_task(
+            "open_prices.proofs.ml.price_tags.run_and_save_price_tag_detection",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PRICE_TAG_ML,
+        )
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_receipt_anonymization(sender, instance, created, **kwargs):
+    """
+    Run the receipt anonymization model (draft receipt proofs only)
+    The prediction contains PII data: it is deleted once the proof is not a
+    draft anymore (see
+    proof_post_save_delete_receipt_anonymization_prediction_non_draft_proof)
+    """
+    if (
+        proof_ml_enabled()
+        and created
+        and instance.type == proof_constants.TYPE_RECEIPT
+        and instance.draft
+    ):
+        async_task(
+            "open_prices.proofs.ml.receipt_anonymization.run_and_save_receipt_anonymization_prediction",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PROOF_ML,
+        )
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_receipt_extraction(sender, instance, created, **kwargs):
+    """
+    Run the receipt extraction model (receipt proofs)
+    """
+    if proof_ml_enabled() and created and instance.type == proof_constants.TYPE_RECEIPT:
+        async_task(
+            "open_prices.proofs.ml.receipts.run_and_save_receipt_extraction_prediction",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PROOF_ML,
+        )
 
 
 @receiver(signals.post_save, sender=Proof)
