@@ -3029,6 +3029,27 @@ class ProofMLSignalTest(TestCase):
             ],
         )
 
+    def test_receipt_proof_not_ready_for_llm_processing(self):
+        # the LLM models (receipt extraction & anonymization) are skipped
+        self.assertEqual(
+            self.get_queued_tasks(
+                type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+            ),
+            ["run_and_save_proof_type_prediction"],
+        )
+
+    def test_price_tag_proof_not_ready_for_llm_processing(self):
+        # our own models still run
+        self.assertEqual(
+            self.get_queued_tasks(
+                type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+            ),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_price_tag_detection",
+            ],
+        )
+
     @override_settings(ENABLE_ML_PREDICTIONS=False)
     def test_ml_predictions_disabled(self):
         self.assertEqual(self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT), [])
@@ -3036,17 +3057,25 @@ class ProofMLSignalTest(TestCase):
 
 @override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
 class PriceTagMLSignalTest(TestCase):
-    def get_queued_tasks(self):
+    def get_queued_tasks(self, **proof_kwargs):
         with unittest.mock.patch(
             "open_prices.proofs.models.async_task"
         ) as mock_async_task:
-            PriceTagFactory(proof=ProofFactory(type=proof_constants.TYPE_PRICE_TAG))
+            PriceTagFactory(
+                proof=ProofFactory(type=proof_constants.TYPE_PRICE_TAG, **proof_kwargs)
+            )
         return [call.args[0].split(".")[-1] for call in mock_async_task.call_args_list]
 
     def test_price_tag(self):
         queued_tasks = self.get_queued_tasks()
         self.assertIn("run_and_save_price_tag_classification_from_id", queued_tasks)
         self.assertIn("run_and_save_price_tag_extraction_from_id", queued_tasks)
+
+    def test_price_tag_not_ready_for_llm_processing(self):
+        # the LLM model (extraction) is skipped, the classification still runs
+        queued_tasks = self.get_queued_tasks(ready_for_llm_processing=False)
+        self.assertIn("run_and_save_price_tag_classification_from_id", queued_tasks)
+        self.assertNotIn("run_and_save_price_tag_extraction_from_id", queued_tasks)
 
     @override_settings(ENABLE_ML_PREDICTIONS=False)
     def test_ml_predictions_disabled(self):

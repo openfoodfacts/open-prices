@@ -172,6 +172,7 @@ class ProofAdmin(admin.ModelAdmin):
     list_filter = ("type", ProofDraftFilter)
     readonly_fields = (
         "image_md5_hash",
+        "ready_for_llm_processing",
         *Proof.COUNT_FIELDS,
         "tags",
         "created",
