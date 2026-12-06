@@ -1503,18 +1503,19 @@
 <h2 id="flow-diagram">Flow Diagram</h2>
 <pre class="mermaid"><code>graph TD
     A["Proof.save()"] --&gt;|"post_save signal"| B["proof_post_create_run_ocr&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
-    A --&gt;|"post_save signal"| C["proof_post_create_run_ml_models"]
+    A --&gt;|"post_save signal"| E["proof_post_create_run_type_classification&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
+    A --&gt;|"post_save signal&lt;br/&gt;proof.type == TYPE_PRICE_TAG"| G["proof_post_create_run_price_tag_detection&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
+    A --&gt;|"post_save signal&lt;br/&gt;proof.type == TYPE_RECEIPT and proof.draft"| M["proof_post_create_run_receipt_anonymization&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
+    A --&gt;|"post_save signal&lt;br/&gt;proof.type == TYPE_RECEIPT"| J["proof_post_create_run_receipt_extraction&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
 
     B --&gt; B1["fetch_and_save_ocr_data"]
 
-    C --&gt; D["run_and_save_proof_prediction&lt;br/&gt;with run_async=True"]
-    D --&gt; E["run_and_save_proof_type_prediction&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
-    E --&gt; E1["predict_proof_type&lt;br/&gt;Triton model"]
+    E --&gt; E0["run_and_save_proof_type_prediction"]
+    E0 --&gt; E1["predict_proof_type&lt;br/&gt;Triton model"]
     E1 --&gt; E2["ProofPrediction.create&lt;br/&gt;type=CLASSIFICATION"]
 
-    D --&gt; F{"proof.type == TYPE_PRICE_TAG?"}
-    F --&gt;|"Yes"| G["run_and_save_price_tag_detection&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
-    G --&gt; G1["detect_price_tags&lt;br/&gt;Triton model"]
+    G --&gt; G0["run_and_save_price_tag_detection"]
+    G0 --&gt; G1["detect_price_tags&lt;br/&gt;Triton model"]
     G1 --&gt; G2["ProofPrediction.create&lt;br/&gt;type=OBJECT_DETECTION"]
     G2 --&gt; G3["create_price_tags_from_proof_prediction"]
     G3 --&gt; G4["FOR EACH detection (score &gt;= threshold):&lt;br/&gt;PriceTag.create(created_by=None)"]
@@ -1522,10 +1523,18 @@
     H --&gt; H1["extract_from_price_tag&lt;br/&gt;Gemini API"]
     H1 --&gt; H2["PriceTagPrediction.create&lt;br/&gt;type=PRICE_TAG_EXTRACTION"]
 
-    D --&gt; I{"proof.type == TYPE_RECEIPT and run_receipt_extraction?"}
-    I --&gt;|"Yes"| J["run_and_save_receipt_extraction_prediction&lt;br/&gt;&lt;b&gt;ASYNC TASK via django-q&lt;/b&gt;"]
-    J --&gt; J1["extract_from_receipt&lt;br/&gt;Gemini API"]
-    J1 --&gt; J2["ProofPrediction.create&lt;br/&gt;type=PROOF_PREDICTION_RECEIPT_EXTRACTION"]
+    M --&gt; M0["run_and_save_receipt_anonymization_prediction"]
+    M0 --&gt; M1["anonymize_receipt&lt;br/&gt;OCR + LLM"]
+    M1 --&gt; M2["ProofPrediction.create&lt;br/&gt;type=RECEIPT_ANONYMIZATION"]
+
+    J --&gt; J0["run_and_save_receipt_extraction_prediction"]
+    J0 --&gt; J1["extract_from_receipt&lt;br/&gt;Gemini API"]
+    J1 --&gt; J2["ProofPrediction.create&lt;br/&gt;type=RECEIPT_EXTRACTION&lt;br/&gt;(+ predicted_locations)"]
+    J2 --&gt; J3["create_receipt_items_if_missing&lt;br/&gt;(skipped while the proof is a draft,&lt;br/&gt;or if already created)"]
+    J3 --&gt; J4["FOR EACH item:&lt;br/&gt;ReceiptItem.create&lt;br/&gt;(enriched with the proof location)"]
+
+    A --&gt;|"post_save signal (update)&lt;br/&gt;proof.type == TYPE_RECEIPT and not proof.draft"| N["proof_post_save_create_receipt_items_non_draft_proof"]
+    N --&gt; J3
 
     K["PriceTag.save()&lt;br/&gt;(automatic or manual)"] --&gt;|"post_save signal"| L["price_tag_post_create_run_ml_models&lt;br/&gt;&lt;b&gt;ASYNC TASKS via django-q&lt;/b&gt;"]
     L --&gt; L1["run_and_save_price_tag_classification_from_id"]
@@ -1537,12 +1546,12 @@
     style A stroke:#2ecc71,stroke-width:3px
     style B stroke:#e74c3c,stroke-width:3px
     style B1 stroke:#2ecc71,stroke-width:3px
-    style C stroke:#e74c3c,stroke-width:3px
-    style D stroke:#2ecc71,stroke-width:3px
     style E stroke:#e74c3c,stroke-width:3px
+    style E0 stroke:#2ecc71,stroke-width:3px
     style E1 stroke:#2ecc71,stroke-width:3px
     style E2 stroke:#2ecc71,stroke-width:3px
     style G stroke:#e74c3c,stroke-width:3px
+    style G0 stroke:#2ecc71,stroke-width:3px
     style G1 stroke:#2ecc71,stroke-width:3px
     style G2 stroke:#2ecc71,stroke-width:3px
     style G3 stroke:#2ecc71,stroke-width:3px
@@ -1553,8 +1562,16 @@
     style H1 stroke:#2ecc71,stroke-width:3px
     style H2 stroke:#2ecc71,stroke-width:3px
     style J stroke:#e74c3c,stroke-width:3px
+    style J0 stroke:#2ecc71,stroke-width:3px
     style J1 stroke:#2ecc71,stroke-width:3px
     style J2 stroke:#2ecc71,stroke-width:3px
+    style J3 stroke:#2ecc71,stroke-width:3px
+    style J4 stroke:#2ecc71,stroke-width:3px
+    style N stroke:#2ecc71,stroke-width:3px
+    style M stroke:#e74c3c,stroke-width:3px
+    style M0 stroke:#2ecc71,stroke-width:3px
+    style M1 stroke:#2ecc71,stroke-width:3px
+    style M2 stroke:#2ecc71,stroke-width:3px
     style K stroke:#2ecc71,stroke-width:3px
     style L stroke:#e74c3c,stroke-width:3px
     style L1 stroke:#2ecc71,stroke-width:3px
@@ -1563,6 +1580,8 @@
 <ul>
 <li>Green border: synchronous execution.</li>
 <li>Red border: asynchronous execution (django-q task).</li>
+<li>Each proof ML model has its own <code>post_save</code> signal (on creation only), which checks the proof type (and draft status) before queuing its task. Each task opens the proof image itself (skipped if the file is missing or not a supported image type).</li>
+<li>Receipt items are created from the receipt extraction once the proof is not a draft, and only once (<code>receipt_items_created_at</code> is then set in the prediction data, so that deleted items are not created again): at the end of the extraction, or when a draft proof is finalized, whichever comes last. Draft proofs have no location yet, which is needed to enrich the items (product codes from the existing prices of the location, organic-only shops).</li>
 <li>Price tags created automatically (from a proof detection) and manually (by a user) go through the same <code>post_save</code> signal, which runs classification and extraction in parallel (one task per price tag).</li>
 </ul>
 <h2 id="configuration">Configuration</h2>
