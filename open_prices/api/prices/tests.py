@@ -139,6 +139,36 @@ class PriceListOrderApiTest(TestCase):
         self.assertEqual(response.data["items"][0]["id"], self.price_3.id)
 
 
+class PriceListOrderByProductApiTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.url = reverse("api:prices-list")
+        cls.price_1 = PriceFactory(product_code="8001505005707")
+        cls.price_2 = PriceFactory(product_code="8850187002197")
+        cls.price_3 = PriceFactory(product_code="3017620422003")
+        cls.price_4 = PriceFactory(product_code="8001505005707")
+        # set after the prices: their creation updates the product counts
+        Product.objects.filter(code="8001505005707").update(proof_count=1)
+        Product.objects.filter(code="8850187002197").update(proof_count=5)
+        Product.objects.filter(code="3017620422003").update(proof_count=1)
+
+    def test_price_list_order_by_product_proof_count(self):
+        url = self.url + "?order_by=-product__proof_count"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 4)
+        self.assertEqual(response.data["items"][0]["id"], self.price_2.id)
+        self.assertEqual(response.data["items"][0]["product"]["proof_count"], 5)
+
+    def test_price_list_order_by_product_proof_count_and_product_id(self):
+        # prices of products with the same proof_count are grouped by product
+        url = self.url + "?order_by=-product__proof_count,product_id"
+        response = self.client.get(url)
+        self.assertEqual(
+            [price["product_code"] for price in response.data["items"]],
+            ["8850187002197", "8001505005707", "8001505005707", "3017620422003"],
+        )
+
+
 class PriceListFilterApiTest(TestCase):
     @classmethod
     def setUpTestData(cls):
