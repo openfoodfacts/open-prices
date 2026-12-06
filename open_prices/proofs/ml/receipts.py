@@ -13,6 +13,7 @@ from open_prices.prices import constants as price_constants
 from open_prices.prices.models import Price
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.ml.common import DiscountType, RawCategory, Unit
+from open_prices.proofs.ml.receipt_location import get_location_suggestions
 from open_prices.proofs.models import Proof, ProofPrediction, ReceiptItem
 from open_prices.proofs.utils import (
     convert_image,
@@ -417,6 +418,13 @@ def run_and_save_receipt_extraction_prediction(
     prediction = extract_from_receipt(image) or {}
     if prediction:
         prediction["schema_version"] = RECEIPT_SCHEMA_VERSION
+        # suggest locations, using the extracted store details
+        try:
+            prediction["predicted_locations"] = get_location_suggestions(
+                proof, prediction
+            )
+        except Exception as e:
+            logger.exception(e)
 
     try:
         proof_prediction = ProofPrediction.objects.create(
