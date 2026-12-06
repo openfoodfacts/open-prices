@@ -38,6 +38,7 @@ from django.db.models import QuerySet
 from .models import Price
 from .serializers import PriceSerializer
 
+
 class PriceViewSet(viewsets.ModelViewSet):
     queryset: QuerySet[Price] = Price.objects.all()
     serializer_class = PriceSerializer
