@@ -1,9 +1,12 @@
+import copy
 import json
 import logging
 from typing import Literal
 
 import numpy as np
 from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
 from google import genai
 from openfoodfacts.types import JSONType
 from pydantic import BaseModel, Field
@@ -378,6 +381,82 @@ def create_receipt_items_from_proof_prediction(
     return created
 
 
+# key set in the receipt extraction prediction data once its receipt items
+# are created: they are never created again (even if they are deleted)
+RECEIPT_ITEMS_CREATED_AT_KEY = "receipt_items_created_at"
+
+
+def get_receipt_extraction_prediction_to_process(
+    proof_id: int, lock: bool = False
+) -> ProofPrediction | None:
+    """Return the receipt extraction prediction of a proof, if its receipt
+    items still have to be created (it has items, and they were not created
+    yet).
+
+    :param proof_id: the proof id
+    :param lock: whether to lock the prediction row (inside a transaction)
+    :return: the ProofPrediction instance, or None
+    """
+    queryset = ProofPrediction.objects.filter(
+        proof_id=proof_id,
+        type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+    )
+    if lock:
+        queryset = queryset.select_for_update()
+    proof_prediction = queryset.first()
+    # no prediction yet, nothing extracted (no items, or the model failed),
+    # or items already created
+    if proof_prediction is None:
+        return None
+    data = proof_prediction.data or {}
+    if not data.get("items") or data.get(RECEIPT_ITEMS_CREATED_AT_KEY):
+        return None
+    return proof_prediction
+
+
+def create_receipt_items_if_missing(proof: Proof) -> list[ReceiptItem]:
+    """Create the receipt items of a receipt proof from its receipt extraction
+    prediction, once: if the proof is not a draft, and the items were not
+    created yet (flag in the prediction data, so that deleted items are not
+    created again).
+
+    Called at the end of the receipt extraction, and when a draft proof is
+    finalized (see proof_post_save_create_receipt_items_non_draft_proof):
+    the last one creates the items. Draft proofs have no location yet, so
+    waiting for the finalization allows the items to be enriched with it.
+
+    :param proof: the Proof instance
+    :return: the list of ReceiptItem instances created
+    """
+    # cheap check first (1 query): this runs on every save of a non-draft
+    # receipt
+    if get_receipt_extraction_prediction_to_process(proof.id) is None:
+        return []
+    with transaction.atomic():
+        # lock the prediction: concurrent calls (extraction & finalization)
+        # wait here, then see the flag set by the first one
+        proof_prediction = get_receipt_extraction_prediction_to_process(
+            proof.id, lock=True
+        )
+        if proof_prediction is None:
+            return []
+        # read the proof from DB: the instance can be outdated (async task
+        # started before the proof was finalized)
+        proof = Proof.all_objects.filter(id=proof.id, draft=False).first()
+        if proof is None:
+            return []
+        # copy: the items are enriched in place when creating the receipt
+        # items, keep the prediction data as is
+        data = copy.deepcopy(proof_prediction.data)
+        receipt_items = create_receipt_items_from_proof_prediction(
+            proof, proof_prediction
+        )
+        data[RECEIPT_ITEMS_CREATED_AT_KEY] = timezone.now().isoformat()
+        proof_prediction.data = data
+        proof_prediction.save(update_fields=["data"])
+    return receipt_items
+
+
 def run_and_save_receipt_extraction_prediction(
     image: np.ndarray | None, proof: Proof, overwrite: bool = False
 ) -> ProofPrediction | None:
@@ -436,7 +515,8 @@ def run_and_save_receipt_extraction_prediction(
             model_version=common_google.GEMINI_MODEL_VERSION,
             data=prediction,
         )
-        create_receipt_items_from_proof_prediction(proof, proof_prediction)
+        # draft proofs: the items are created once the proof is finalized
+        create_receipt_items_if_missing(proof)
         return proof_prediction
     except Exception as e:
         logger.exception(e)

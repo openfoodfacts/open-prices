@@ -33,7 +33,12 @@ graph TD
 
     J --> J0["run_and_save_receipt_extraction_prediction"]
     J0 --> J1["extract_from_receipt<br/>Gemini API"]
-    J1 --> J2["ProofPrediction.create<br/>type=PROOF_PREDICTION_RECEIPT_EXTRACTION"]
+    J1 --> J2["ProofPrediction.create<br/>type=RECEIPT_EXTRACTION<br/>(+ predicted_locations)"]
+    J2 --> J3["create_receipt_items_if_missing<br/>(skipped while the proof is a draft,<br/>or if already created)"]
+    J3 --> J4["FOR EACH item:<br/>ReceiptItem.create<br/>(enriched with the proof location)"]
+
+    A -->|"post_save signal (update)<br/>proof.type == TYPE_RECEIPT and not proof.draft"| N["proof_post_save_create_receipt_items_non_draft_proof"]
+    N --> J3
 
     K["PriceTag.save()<br/>(automatic or manual)"] -->|"post_save signal"| L["price_tag_post_create_run_ml_models<br/><b>ASYNC TASKS via django-q</b>"]
     L --> L1["run_and_save_price_tag_classification_from_id"]
@@ -64,6 +69,9 @@ graph TD
     style J0 stroke:#2ecc71,stroke-width:3px
     style J1 stroke:#2ecc71,stroke-width:3px
     style J2 stroke:#2ecc71,stroke-width:3px
+    style J3 stroke:#2ecc71,stroke-width:3px
+    style J4 stroke:#2ecc71,stroke-width:3px
+    style N stroke:#2ecc71,stroke-width:3px
     style M stroke:#e74c3c,stroke-width:3px
     style M0 stroke:#2ecc71,stroke-width:3px
     style M1 stroke:#2ecc71,stroke-width:3px
@@ -79,6 +87,7 @@ graph TD
 - Green border: synchronous execution.
 - Red border: asynchronous execution (django-q task).
 - Each proof ML model has its own `post_save` signal (on creation only), which checks the proof type (and draft status) before queuing its task. Each task opens the proof image itself (skipped if the file is missing or not a supported image type).
+- Receipt items are created from the receipt extraction once the proof is not a draft, and only once (`receipt_items_created_at` is then set in the prediction data, so that deleted items are not created again): at the end of the extraction, or when a draft proof is finalized, whichever comes last. Draft proofs have no location yet, which is needed to enrich the items (product codes from the existing prices of the location, organic-only shops).
 - Price tags created automatically (from a proof detection) and manually (by a user) go through the same `post_save` signal, which runs classification and extraction in parallel (one task per price tag).
 
 ## Configuration

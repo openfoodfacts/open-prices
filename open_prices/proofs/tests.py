@@ -69,10 +69,12 @@ from open_prices.proofs.ml.receipt_location import (
 )
 from open_prices.proofs.ml.receipts import (
     RECEIPT_IMAGE_MAX_SIZE,
+    RECEIPT_ITEMS_CREATED_AT_KEY,
     RECEIPT_SCHEMA_VERSION,
     RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION,
     Receipt,
     create_receipt_items_from_proof_prediction,
+    create_receipt_items_if_missing,
     extract_from_receipt,
     get_product_codes_from_existing_prices,
     get_receipt_image_media_resolution,
@@ -2320,6 +2322,107 @@ class RunAndSaveReceiptExtractionPredictionTest(TestCase):
             create_receipt_items_from_proof_prediction(self.proof, proof_prediction),
             [],
         )
+
+
+class ReceiptItemsCreationDraftProofTest(TestCase):
+    """Draft proofs: the receipt items are created once the proof is finalized
+    (with its location), whatever finishes last (extraction or finalization)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.location = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        PriceFactory(
+            product_name="NUTELLA 400G",
+            product_code="3017620422003",
+            location_osm_id=cls.location.osm_id,
+            location_osm_type=cls.location.osm_type,
+        )
+        cls.image = np.zeros((10, 10, 3), dtype=np.uint8)
+
+    def run_extraction(self, proof):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={
+                "items": [
+                    {"product_name": "NUTELLA 400G", "type": "PRODUCT", "price": 3.5}
+                ]
+            },
+        ):
+            return run_and_save_receipt_extraction_prediction(self.image, proof)
+
+    def finalize(self, proof):
+        proof.location_osm_id = self.location.osm_id
+        proof.location_osm_type = self.location.osm_type
+        proof.draft = False
+        proof.save()
+
+    def assert_receipt_item_enriched(self, proof):
+        self.assertEqual(proof.receipt_items.count(), 1)
+        self.assertEqual(
+            proof.receipt_items.first().predicted_data["predicted_product_code"],
+            "3017620422003",
+        )
+
+    def test_non_draft_proof(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        self.run_extraction(proof)
+        self.assert_receipt_item_enriched(proof)
+
+    def test_draft_proof_extraction_then_finalization(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        self.assertIsNotNone(self.run_extraction(proof))
+        self.assertEqual(proof.receipt_items.count(), 0)
+        self.finalize(proof)
+        self.assert_receipt_item_enriched(proof)
+        # saving the proof again doesn't create duplicates
+        proof.save()
+        self.assertEqual(proof.receipt_items.count(), 1)
+
+    def test_draft_proof_without_items(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        ProofPredictionFactory(
+            proof=proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            data={"items": []},
+        )
+        self.finalize(proof)
+        # only the prediction is read
+        with self.assertNumQueries(1):
+            self.assertEqual(create_receipt_items_if_missing(proof), [])
+        self.assertEqual(proof.receipt_items.count(), 0)
+
+    def test_receipt_items_created_once(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        proof_prediction = self.run_extraction(proof)
+        self.assert_receipt_item_enriched(proof)
+        # the prediction is flagged, its data is not enriched
+        proof_prediction.refresh_from_db()
+        self.assertIn(RECEIPT_ITEMS_CREATED_AT_KEY, proof_prediction.data)
+        self.assertNotIn("predicted_product_code", proof_prediction.data["items"][0])
+        # no rerun: only the prediction is read
+        with self.assertNumQueries(1):
+            self.assertEqual(create_receipt_items_if_missing(proof), [])
+        # deleted items are not created again
+        proof.receipt_items.all().delete()
+        proof.save()
+        self.assertEqual(proof.receipt_items.count(), 0)
+
+    def test_draft_proof_finalization_then_extraction(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        # the extraction task got the proof before its finalization
+        outdated_proof = Proof.all_objects.get(id=proof.id)
+        self.finalize(proof)
+        self.assertEqual(proof.receipt_items.count(), 0)
+        self.run_extraction(outdated_proof)
+        self.assert_receipt_item_enriched(proof)
 
 
 class ReceiptLocationSuggestionsTest(TestCase):
