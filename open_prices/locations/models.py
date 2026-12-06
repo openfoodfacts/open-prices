@@ -358,6 +358,15 @@ class Location(models.Model):
     def has_osm_tag(self, tag: str) -> bool:
         return tag in self.osm_tags
 
+    @property
+    def is_organic_only(self) -> bool:
+        """
+        True if the shop is tagged as exclusively organic on OSM.
+        Used by the AI predictions (receipts & price tags) to mark the raw
+        products (type=CATEGORY) as organic.
+        """
+        return self.has_osm_tag(location_constants.OSM_TAG_ORGANIC_ONLY)
+
     def has_tag(self, tag: str) -> bool:
         return tag in self.tags
 

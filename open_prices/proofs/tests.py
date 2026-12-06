@@ -60,7 +60,10 @@ from open_prices.proofs.ml.price_tags import (
     run_and_save_price_tag_extraction,
 )
 from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
-from open_prices.proofs.ml.receipts import create_receipt_items_from_proof_prediction
+from open_prices.proofs.ml.receipts import (
+    create_receipt_items_from_proof_prediction,
+    get_product_codes_from_existing_prices,
+)
 from open_prices.proofs.models import (
     PriceTag,
     PriceTagPrediction,
@@ -2040,6 +2043,57 @@ class PriceTagMatchingUtilsTest(TestCase):
         self.assertFalse(
             match_price_tag_with_price(self.price_tag_category, self.price_category)
         )
+
+
+class GetProductCodesFromExistingPricesTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.location = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        cls.location_other = LocationFactory()
+        cls.proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=cls.location.osm_id,
+            location_osm_type=cls.location.osm_type,
+        )
+        for product_name, product_code, location in [
+            ("NUTELLA 400G", "3017620422003", cls.location),
+            ("COCA COLA 1.5L", "5449000054227", cls.location),
+            ("COCA COLA 1.5L", "5449000054227", cls.location),  # same code
+            ("EVIAN 1L", "3068320114453", cls.location_other),  # other location
+        ]:
+            PriceFactory(
+                product_name=product_name,
+                product_code=product_code,
+                location_osm_id=location.osm_id,
+                location_osm_type=location.osm_type,
+            )
+
+    def test_get_product_codes_from_existing_prices(self):
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof, ["NUTELLA 400G", "COCA COLA 1.5L", "EVIAN 1L", "UNKNOWN"]
+        )
+        self.assertEqual(
+            product_lookup,
+            {"NUTELLA 400G": "3017620422003", "COCA COLA 1.5L": "5449000054227"},
+        )
+
+    def test_get_product_codes_from_existing_prices_multiple_codes(self):
+        # several product codes for the same product name: the last one is kept
+        PriceFactory(
+            product_name="NUTELLA 400G",
+            product_code="3017620425035",
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof, ["NUTELLA 400G"]
+        )
+        self.assertIn(
+            product_lookup["NUTELLA 400G"], ["3017620422003", "3017620425035"]
+        )
+
+    def test_get_product_codes_from_existing_prices_no_product_names(self):
+        self.assertEqual(get_product_codes_from_existing_prices(self.proof, []), {})
 
 
 class CreateReceiptItemsFromProofPredictionTest(TestCase):

@@ -9,7 +9,6 @@ from openfoodfacts.types import JSONType
 from pydantic import BaseModel, Field
 
 from open_prices.common import google as common_google
-from open_prices.locations import constants as location_constants
 from open_prices.prices import constants as price_constants
 from open_prices.prices.models import Price
 from open_prices.proofs import constants as proof_constants
@@ -236,6 +235,36 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
         return None
 
 
+def get_product_codes_from_existing_prices(
+    proof: Proof, product_names: list[str]
+) -> dict[str, str]:
+    """Look up the existing (product) prices of the proof location with the same
+    product names, to get their product codes.
+
+    :param proof: the Proof instance (its location is used)
+    :param product_names: the predicted product names
+    :return: a lookup table matching product names and product codes. If
+        several product codes are found for the same product name, the last
+        one returned is kept (no guaranteed order).
+    """
+    matching_prices = Price.objects.filter(
+        product_name__in=product_names,
+        location=proof.location,
+        type=price_constants.TYPE_PRODUCT,
+    )
+    product_lookup: dict[str, str] = {}
+    for price in matching_prices:
+        if (
+            price.product_name in product_lookup
+            and product_lookup[price.product_name] != price.product_code
+        ):
+            logger.warning(
+                "Multiple products with the same name found: %s", price.product_name
+            )
+        product_lookup[price.product_name] = price.product_code
+    return product_lookup
+
+
 def create_receipt_items_from_proof_prediction(
     proof: Proof, proof_prediction: ProofPrediction
 ) -> list[ReceiptItem]:
@@ -262,31 +291,11 @@ def create_receipt_items_from_proof_prediction(
         for item in proof_prediction.data.get("items", [])
         if item.get("product_name")
     ]
-    matching_prices = Price.objects.filter(
-        product_name__in=product_names,
-        location=proof.location,
-        type=price_constants.TYPE_PRODUCT,
-    )
-    # Using the prices data, create a lookup table matching product names
-    # and product codes
-    product_lookup: dict[str, str] = {}
-    for price in matching_prices:
-        if (
-            price.product_name in product_lookup
-            and product_lookup[price.product_name] != price.product_code
-        ):
-            logger.warning(
-                "Multiple products with the same name found: %s", price.product_name
-            )
-        product_lookup[price.product_name] = price.product_code
+    product_lookup = get_product_codes_from_existing_prices(proof, product_names)
 
     # raw/unbranded items (type=CATEGORY) rarely show enough detail on a
-    # receipt to detect they're organic, so if the shop itself is tagged as
-    # exclusively organic on OSM, trust that instead
-    location_osm_tag_organic_only = bool(
-        proof.location
-        and proof.location.has_osm_tag(location_constants.OSM_TAG_ORGANIC_ONLY)
-    )
+    # receipt to detect they're organic: trust the shop (if organic only)
+    location_is_organic_only = bool(proof.location and proof.location.is_organic_only)
 
     created = []
     for index, predicted_item in enumerate(proof_prediction.data.get("items", [])):
@@ -296,7 +305,7 @@ def create_receipt_items_from_proof_prediction(
         if matching_product_code:
             predicted_item["predicted_product_code"] = matching_product_code
 
-        if location_osm_tag_organic_only and predicted_item.get("type") == "CATEGORY":
+        if location_is_organic_only and predicted_item.get("type") == "CATEGORY":
             predicted_item["organic"] = True
 
         receipt_item = ReceiptItem.objects.create(
