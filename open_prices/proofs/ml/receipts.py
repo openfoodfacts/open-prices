@@ -9,7 +9,6 @@ from openfoodfacts.types import JSONType
 from pydantic import BaseModel, Field
 
 from open_prices.common import google as common_google
-from open_prices.locations import constants as location_constants
 from open_prices.prices import constants as price_constants
 from open_prices.prices.models import Price
 from open_prices.proofs import constants as proof_constants
@@ -27,6 +26,10 @@ logger = logging.getLogger(__name__)
 # The schema version must be changed every time we introduce a breaking change
 # in the Receipt model.
 RECEIPT_SCHEMA_VERSION = "2.1"
+
+# Gemini model max payload size is 20MB: to prevent the payload from being too
+# large, we resize the images before upload
+RECEIPT_IMAGE_MAX_SIZE = 1024
 
 
 class ReceiptItemType(BaseModel):
@@ -204,11 +207,7 @@ class Receipt(BaseModel):
 
 def extract_from_receipt(image: np.ndarray) -> JSONType | None:
     """Extract receipt information from an image."""
-    # Gemini model max payload size is 20MB
-    # To prevent the payload from being too large, we resize the images before
-    # upload
-    max_size = 1024
-    image = generate_image_thumbnail_cv2(image, max_size)
+    image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
     prompt = "Extract all relevant information, use empty strings for unknown values."
     with genai.Client(
         credentials=common_google.get_google_credentials(),
@@ -236,39 +235,23 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
         return None
 
 
-def create_receipt_items_from_proof_prediction(
-    proof: Proof, proof_prediction: ProofPrediction
-) -> list[ReceiptItem]:
-    """Create receipt items from a proof prediction containing receipt item
-    detections.
-    Also looks up Prices table for similar product name and location to try to
-    extract the product code.
+def get_product_codes_from_existing_prices(
+    proof: Proof, product_names: list[str]
+) -> dict[str, str]:
+    """Look up the existing (product) prices of the proof location with the same
+    product names, to get their product codes.
 
-    :param proof: the Proof instance to associate the ReceiptItems with
-    :param proof_prediction: the ProofPrediction instance containing the
-        receipt items detections
-    :return: the list of ReceiptItem instances created
+    :param proof: the Proof instance (its location is used)
+    :param product_names: the predicted product names
+    :return: a lookup table matching product names and product codes. If
+        several product codes are found for the same product name, the last
+        one returned is kept (no guaranteed order).
     """
-    if proof_prediction.model_name != common_google.GEMINI_MODEL_NAME:
-        logger.error(
-            "Proof prediction model %s is not a receipt extraction",
-            proof_prediction.model_name,
-        )
-        return []
-
-    # For every predicted item product name, look up a corresponding Price
-    product_names = [
-        item.get("product_name")
-        for item in proof_prediction.data.get("items", [])
-        if item.get("product_name")
-    ]
     matching_prices = Price.objects.filter(
         product_name__in=product_names,
         location=proof.location,
         type=price_constants.TYPE_PRODUCT,
     )
-    # Using the prices data, create a lookup table matching product names
-    # and product codes
     product_lookup: dict[str, str] = {}
     for price in matching_prices:
         if (
@@ -279,24 +262,54 @@ def create_receipt_items_from_proof_prediction(
                 "Multiple products with the same name found: %s", price.product_name
             )
         product_lookup[price.product_name] = price.product_code
+    return product_lookup
+
+
+def create_receipt_items_from_proof_prediction(
+    proof: Proof, proof_prediction: ProofPrediction
+) -> list[ReceiptItem]:
+    """Create receipt items from a proof prediction containing receipt item
+    detections.
+    Also enriches the predicted items:
+    - product code: looks up Prices table for similar product name and location
+    - organic: for raw products (type=CATEGORY), if the location is organic only
+
+    :param proof: the Proof instance to associate the ReceiptItems with
+    :param proof_prediction: the ProofPrediction instance containing the
+        receipt items detections
+    :return: the list of ReceiptItem instances created
+    """
+    if (
+        proof_prediction.type
+        != proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
+    ):
+        logger.error(
+            "Proof prediction %s (type %s) is not a receipt extraction",
+            proof_prediction.id,
+            proof_prediction.type,
+        )
+        return []
+
+    predicted_items = proof_prediction.data.get("items", [])
+    # For every predicted item product name, look up a corresponding Price
+    product_names = [
+        item.get("product_name") for item in predicted_items if item.get("product_name")
+    ]
+    product_lookup = get_product_codes_from_existing_prices(proof, product_names)
 
     # raw/unbranded items (type=CATEGORY) rarely show enough detail on a
-    # receipt to detect they're organic, so if the shop itself is tagged as
-    # exclusively organic on OSM, trust that instead
-    location_osm_tag_organic_only = bool(
-        proof.location
-        and proof.location.has_osm_tag(location_constants.OSM_TAG_ORGANIC_ONLY)
-    )
+    # receipt to detect they're organic: trust the shop (if organic only)
+    location_is_organic_only = bool(proof.location and proof.location.is_organic_only)
 
     created = []
-    for index, predicted_item in enumerate(proof_prediction.data.get("items", [])):
+    for index, predicted_item in enumerate(predicted_items):
         # Check if we have a matching product code
         # for the predicted product name
         matching_product_code = product_lookup.get(predicted_item.get("product_name"))
         if matching_product_code:
             predicted_item["predicted_product_code"] = matching_product_code
 
-        if location_osm_tag_organic_only and predicted_item.get("type") == "CATEGORY":
+        if location_is_organic_only and predicted_item.get("type") == "CATEGORY":
             predicted_item["organic"] = True
 
         receipt_item = ReceiptItem.objects.create(
@@ -330,19 +343,19 @@ def run_and_save_receipt_extraction_prediction(
         logger.debug("Skipping proof %s, not of type RECEIPT", proof.id)
         return None
 
-    if ProofPrediction.objects.filter(
-        proof=proof, model_name=common_google.GEMINI_MODEL_NAME
-    ).exists():
+    existing_predictions = ProofPrediction.objects.filter(
+        proof=proof, type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
+    )
+    if existing_predictions.exists():
         if overwrite:
-            logger.info("Overwriting existing type prediction for proof %s", proof.id)
-            ProofPrediction.objects.filter(
-                proof=proof, model_name=common_google.GEMINI_MODEL_NAME
-            ).delete()
+            logger.info(
+                "Overwriting existing receipt extraction prediction for proof %s",
+                proof.id,
+            )
+            existing_predictions.delete()
         else:
             logger.debug(
-                "Proof %s already has a prediction for model %s",
-                proof.id,
-                common_google.GEMINI_MODEL_NAME,
+                "Proof %s already has a receipt extraction prediction", proof.id
             )
             return None
 

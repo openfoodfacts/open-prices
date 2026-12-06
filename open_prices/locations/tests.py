@@ -379,6 +379,10 @@ class LocationHasOsmTagQuerysetAndPropertyTest(TestCase):
             )
         )
 
+    def test_is_organic_only_property(self):
+        self.assertTrue(self.location_with_osm_tag.is_organic_only)
+        self.assertFalse(self.location_without_tag.is_organic_only)
+
 
 class LocationTagsTest(TestCase):
     @classmethod

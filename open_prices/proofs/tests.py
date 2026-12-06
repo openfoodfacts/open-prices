@@ -60,7 +60,11 @@ from open_prices.proofs.ml.price_tags import (
     run_and_save_price_tag_extraction,
 )
 from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
-from open_prices.proofs.ml.receipts import create_receipt_items_from_proof_prediction
+from open_prices.proofs.ml.receipts import (
+    create_receipt_items_from_proof_prediction,
+    get_product_codes_from_existing_prices,
+    run_and_save_receipt_extraction_prediction,
+)
 from open_prices.proofs.models import (
     PriceTag,
     PriceTagPrediction,
@@ -2042,6 +2046,57 @@ class PriceTagMatchingUtilsTest(TestCase):
         )
 
 
+class GetProductCodesFromExistingPricesTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.location = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        cls.location_other = LocationFactory()
+        cls.proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=cls.location.osm_id,
+            location_osm_type=cls.location.osm_type,
+        )
+        for product_name, product_code, location in [
+            ("NUTELLA 400G", "3017620422003", cls.location),
+            ("COCA COLA 1.5L", "5449000054227", cls.location),
+            ("COCA COLA 1.5L", "5449000054227", cls.location),  # same code
+            ("EVIAN 1L", "3068320114453", cls.location_other),  # other location
+        ]:
+            PriceFactory(
+                product_name=product_name,
+                product_code=product_code,
+                location_osm_id=location.osm_id,
+                location_osm_type=location.osm_type,
+            )
+
+    def test_get_product_codes_from_existing_prices(self):
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof, ["NUTELLA 400G", "COCA COLA 1.5L", "EVIAN 1L", "UNKNOWN"]
+        )
+        self.assertEqual(
+            product_lookup,
+            {"NUTELLA 400G": "3017620422003", "COCA COLA 1.5L": "5449000054227"},
+        )
+
+    def test_get_product_codes_from_existing_prices_multiple_codes(self):
+        # several product codes for the same product name: the last one is kept
+        PriceFactory(
+            product_name="NUTELLA 400G",
+            product_code="3017620425035",
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof, ["NUTELLA 400G"]
+        )
+        self.assertIn(
+            product_lookup["NUTELLA 400G"], ["3017620422003", "3017620425035"]
+        )
+
+    def test_get_product_codes_from_existing_prices_no_product_names(self):
+        self.assertEqual(get_product_codes_from_existing_prices(self.proof, []), {})
+
+
 class CreateReceiptItemsFromProofPredictionTest(TestCase):
     def test_location_organic_only_sets_organic_for_category_items(self):
         location = LocationFactory(
@@ -2109,6 +2164,67 @@ class CreateReceiptItemsFromProofPredictionTest(TestCase):
         )
         created = create_receipt_items_from_proof_prediction(proof, proof_prediction)
         self.assertFalse(created[0].predicted_data["organic"])
+
+
+class RunAndSaveReceiptExtractionPredictionTest(TestCase):
+    def setUp(self):
+        self.proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        self.image = np.zeros((10, 10, 3), dtype=np.uint8)
+
+    def run_extraction(self, proof, **kwargs):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={"store_name": "Monoprix", "items": []},
+        ) as mock_extract_from_receipt:
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                self.image, proof, **kwargs
+            )
+        return proof_prediction, mock_extract_from_receipt
+
+    def test_not_a_receipt(self):
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+
+    def test_existing_prediction(self):
+        existing_proof_prediction = ProofPredictionFactory(
+            proof=self.proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            model_name=common_google.GEMINI_MODEL_NAME,
+            data={"items": []},
+        )
+        # without overwrite: skipped
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+        # with overwrite: replaced
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(
+            self.proof, overwrite=True
+        )
+        mock_extract_from_receipt.assert_called_once()
+        self.assertEqual(proof_prediction.data["store_name"], "Monoprix")
+        self.assertFalse(
+            ProofPrediction.objects.filter(id=existing_proof_prediction.id).exists()
+        )
+
+    def test_other_prediction_types_are_ignored(self):
+        # ex: the proof type classification prediction
+        ProofPredictionFactory(proof=self.proof)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        mock_extract_from_receipt.assert_called_once()
+        self.assertEqual(
+            proof_prediction.type,
+            proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+        )
+        self.assertEqual(self.proof.predictions.count(), 2)
+
+    def test_create_receipt_items_from_other_prediction_type(self):
+        proof_prediction = ProofPredictionFactory(proof=self.proof)  # classification
+        self.assertEqual(
+            create_receipt_items_from_proof_prediction(self.proof, proof_prediction),
+            [],
+        )
 
 
 class ReceiptItemQuerySetTest(TestCase):
