@@ -41,7 +41,6 @@ from open_prices.proofs.factories import (
     ProofPredictionFactory,
     ReceiptItemFactory,
 )
-from open_prices.proofs.ml import run_and_save_proof_prediction
 from open_prices.proofs.ml.classification import (
     proof_classification_model_config,
     run_and_save_proof_type_prediction,
@@ -59,7 +58,10 @@ from open_prices.proofs.ml.price_tags import (
     run_and_save_price_tag_detection,
     run_and_save_price_tag_extraction,
 )
-from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
+from open_prices.proofs.ml.receipt_anonymization import (
+    AnonymizationResult,
+    run_and_save_receipt_anonymization_prediction,
+)
 from open_prices.proofs.ml.receipt_location import (
     get_location_suggestions,
     get_user_location_counts,
@@ -91,6 +93,7 @@ from open_prices.proofs.utils import (
     match_price_tag_with_price,
     match_product_price_tag_with_product_price,
     match_receipt_item_with_price,
+    open_proof_image_cv2,
     save_anonymized_receipt,
     select_proof_image_dir,
 )
@@ -924,17 +927,31 @@ class MLModelTest(TestCase):
         # Create a white blank image
         cls.image = np.ones((100, 100, 3), dtype=np.uint8) * 255
 
-    def test_run_and_save_proof_prediction_proof_file_not_found(self):
+    def test_open_proof_image_cv2(self):
+        # file not found: error log
         proof = ProofFactory()
-        # check that we emit an error log
-        with self.assertLogs("open_prices.proofs.ml", level="ERROR") as cm:
-            self.assertIsNone(run_and_save_proof_prediction(proof))
+        with self.assertLogs("open_prices.proofs.utils", level="ERROR") as cm:
+            self.assertIsNone(open_proof_image_cv2(proof))
             self.assertEqual(
                 cm.output,
                 [
-                    f"ERROR:open_prices.proofs.ml:Proof file not found: {proof.file_path_full}"
+                    f"ERROR:open_prices.proofs.utils:Proof file not found: {proof.file_path_full}"
                 ],
             )
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            NEW_IMAGE_DIR = Path(tmpdirname)
+            with self.settings(IMAGE_DIR=NEW_IMAGE_DIR):
+                # not a supported image type
+                pdf_file_path = NEW_IMAGE_DIR / "1.pdf"
+                pdf_file_path.write_text("test")
+                proof = ProofFactory(file_path=pdf_file_path)
+                self.assertIsNone(open_proof_image_cv2(proof))
+                # supported image type
+                file_path = NEW_IMAGE_DIR / "1.jpg"
+                cv2.imwrite(file_path.as_posix(), self.image)
+                proof = ProofFactory(file_path=file_path)
+                image = open_proof_image_cv2(proof)
+                self.assertEqual(image.shape, self.image.shape)
 
     def test_run_and_save_price_tag_detection_proof_deleted(self):
         proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
@@ -957,7 +974,7 @@ class MLModelTest(TestCase):
             result = run_and_save_price_tag_detection(self.image, deleted_proof)
             self.assertIsNone(result)
 
-    def test_run_and_save_proof_prediction_for_receipt_proof(self):
+    def test_run_ml_models_for_receipt_proof(self):
         predict_proof_type_response = [
             ("RECEIPT", 0.9786477088928223),
             ("PRICE_TAG", 0.021345501765608788),
@@ -990,11 +1007,12 @@ class MLModelTest(TestCase):
                         return_value=AnonymizationResult(words=[]),
                     ) as mock_anonymize_receipt,
                 ):
-                    run_and_save_proof_prediction(
-                        proof,
-                        run_receipt_extraction=False,
-                    )
+                    # the image is read from the proof file
+                    run_and_save_proof_type_prediction(None, proof)
+                    run_and_save_price_tag_detection(None, proof)
+                    run_and_save_receipt_anonymization_prediction(None, proof)
                     mock_predict_proof_type.assert_called_once()
+                    # not a price tag proof
                     mock_detect_price_tags.assert_not_called()
                     mock_anonymize_receipt.assert_called_once()
 
@@ -1048,7 +1066,7 @@ class MLModelTest(TestCase):
                 receipt_anonymization_prediction.delete()
                 proof.delete()
 
-    def test_run_and_save_proof_prediction_for_price_tag_proof(self):
+    def test_run_ml_models_for_price_tag_proof(self):
         predict_proof_type_response = [
             ("SHELF", 0.9786477088928223),
             ("PRICE_TAG", 0.021345501765608788),
@@ -1084,10 +1102,9 @@ class MLModelTest(TestCase):
                         return_value=detect_price_tags_response,
                     ) as mock_detect_price_tags,
                 ):
-                    run_and_save_proof_prediction(
-                        proof,
-                        run_receipt_extraction=False,
-                    )
+                    # the image is read from the proof file
+                    run_and_save_proof_type_prediction(None, proof)
+                    run_and_save_price_tag_detection(None, proof)
                     mock_predict_proof_type.assert_called_once()
                     mock_detect_price_tags.assert_called_once()
 
@@ -2805,25 +2822,32 @@ class TestSaveAnonymizedReceipt(unittest.TestCase):
 
 
 class RunMLModelsCommandTest(TestCase):
+    command_module = "open_prices.proofs.management.commands.run_ml_models"
+
     def test_price_tag_jobs_skip_price_tags_created_during_the_run(self):
         proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
         price_tag_existing = PriceTagFactory(proof=proof)
 
-        def fake_run_and_save_proof_prediction(proof, **kwargs):
+        def fake_run_and_save_price_tag_detection(image, proof):
             # simulate the price tag detection creating a new price tag
             PriceTagFactory(proof=proof)
 
-        command_module = "open_prices.proofs.management.commands.run_ml_models"
         with (
             unittest.mock.patch(
-                f"{command_module}.run_and_save_proof_prediction",
-                side_effect=fake_run_and_save_proof_prediction,
+                f"{self.command_module}.run_and_save_proof_type_prediction"
             ),
             unittest.mock.patch(
-                f"{command_module}.run_and_save_price_tag_classification_from_id"
+                f"{self.command_module}.run_and_save_price_tag_detection",
+                side_effect=fake_run_and_save_price_tag_detection,
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_classification_from_id"
             ) as mock_classification,
             unittest.mock.patch(
-                f"{command_module}.run_and_save_price_tag_extraction"
+                f"{self.command_module}.run_and_save_price_tag_extraction"
             ) as mock_extraction,
         ):
             management.call_command(
@@ -2833,3 +2857,75 @@ class RunMLModelsCommandTest(TestCase):
         # only the price tag that existed before the run is processed
         mock_classification.assert_called_once_with(price_tag_existing.id)
         mock_extraction.assert_called_once_with(price_tag_existing)
+
+    def test_proof_jobs_only_run_the_requested_types(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_detection"
+            ) as mock_detection,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+        ):
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_receipt_extraction",
+                stdout=io.StringIO(),
+            )
+        mock_classification.assert_not_called()
+        mock_detection.assert_not_called()
+        mock_receipt_extraction.assert_called_once_with(None, proof)
+
+
+@override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
+class ProofMLSignalTest(TestCase):
+    def get_queued_tasks(self, **proof_kwargs):
+        with unittest.mock.patch(
+            "open_prices.proofs.models.async_task"
+        ) as mock_async_task:
+            proof = ProofFactory(**proof_kwargs)
+            # an update doesn't run the models again
+            proof.save()
+        for call in mock_async_task.call_args_list:
+            self.assertEqual(call.kwargs["proof"], proof)
+        return [call.args[0].split(".")[-1] for call in mock_async_task.call_args_list]
+
+    def test_price_tag_proof(self):
+        self.assertEqual(
+            self.get_queued_tasks(type=proof_constants.TYPE_PRICE_TAG),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_price_tag_detection",
+            ],
+        )
+
+    def test_receipt_proof(self):
+        self.assertEqual(
+            self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_receipt_extraction_prediction",
+            ],
+        )
+
+    def test_draft_receipt_proof(self):
+        self.assertEqual(
+            self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT, draft=True),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_receipt_anonymization_prediction",
+                "run_and_save_receipt_extraction_prediction",
+            ],
+        )
+
+    @override_settings(ENABLE_ML_PREDICTIONS=False)
+    def test_ml_predictions_disabled(self):
+        self.assertEqual(self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT), [])

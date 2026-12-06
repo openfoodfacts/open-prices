@@ -8,16 +8,18 @@ from django.utils import timezone
 from openfoodfacts.utils import get_logger
 
 from open_prices.proofs import constants as proof_constants
-from open_prices.proofs.ml import run_and_save_proof_prediction
 from open_prices.proofs.ml.classification import (
     price_tag_classification_model_config,
     proof_classification_model_config,
+    run_and_save_proof_type_prediction,
 )
 from open_prices.proofs.ml.price_tags import (
     PRICE_TAG_DETECTOR_MODEL_NAME,
     run_and_save_price_tag_classification_from_id,
+    run_and_save_price_tag_detection,
     run_and_save_price_tag_extraction,
 )
+from open_prices.proofs.ml.receipts import run_and_save_receipt_extraction_prediction
 from open_prices.proofs.models import PriceTag, Proof
 
 # Initializing root logger
@@ -155,10 +157,14 @@ class Command(BaseCommand):
         for proof in tqdm.tqdm(proofs):
             if apply:
                 self.stdout.write(f"Processing proof {proof.id}...")
-                run_and_save_proof_prediction(
-                    proof,
-                    run_receipt_extraction="proof_receipt_extraction" in types,
-                )
+                # each model skips the proofs it doesn't apply to (type)
+                # or that already have its prediction
+                if "proof_classification" in types:
+                    run_and_save_proof_type_prediction(None, proof)
+                if "proof_price_tag_detection" in types:
+                    run_and_save_price_tag_detection(None, proof)
+                if "proof_receipt_extraction" in types:
+                    run_and_save_receipt_extraction_prediction(None, proof)
                 self.stdout.write("Done.")
 
     def handle_price_tag_jobs(
