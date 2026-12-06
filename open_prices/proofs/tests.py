@@ -63,6 +63,7 @@ from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
 from open_prices.proofs.ml.receipts import (
     create_receipt_items_from_proof_prediction,
     get_product_codes_from_existing_prices,
+    run_and_save_receipt_extraction_prediction,
 )
 from open_prices.proofs.models import (
     PriceTag,
@@ -2163,6 +2164,67 @@ class CreateReceiptItemsFromProofPredictionTest(TestCase):
         )
         created = create_receipt_items_from_proof_prediction(proof, proof_prediction)
         self.assertFalse(created[0].predicted_data["organic"])
+
+
+class RunAndSaveReceiptExtractionPredictionTest(TestCase):
+    def setUp(self):
+        self.proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        self.image = np.zeros((10, 10, 3), dtype=np.uint8)
+
+    def run_extraction(self, proof, **kwargs):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={"store_name": "Monoprix", "items": []},
+        ) as mock_extract_from_receipt:
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                self.image, proof, **kwargs
+            )
+        return proof_prediction, mock_extract_from_receipt
+
+    def test_not_a_receipt(self):
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+
+    def test_existing_prediction(self):
+        existing_proof_prediction = ProofPredictionFactory(
+            proof=self.proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            model_name=common_google.GEMINI_MODEL_NAME,
+            data={"items": []},
+        )
+        # without overwrite: skipped
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+        # with overwrite: replaced
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(
+            self.proof, overwrite=True
+        )
+        mock_extract_from_receipt.assert_called_once()
+        self.assertEqual(proof_prediction.data["store_name"], "Monoprix")
+        self.assertFalse(
+            ProofPrediction.objects.filter(id=existing_proof_prediction.id).exists()
+        )
+
+    def test_other_prediction_types_are_ignored(self):
+        # ex: the proof type classification prediction
+        ProofPredictionFactory(proof=self.proof)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        mock_extract_from_receipt.assert_called_once()
+        self.assertEqual(
+            proof_prediction.type,
+            proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+        )
+        self.assertEqual(self.proof.predictions.count(), 2)
+
+    def test_create_receipt_items_from_other_prediction_type(self):
+        proof_prediction = ProofPredictionFactory(proof=self.proof)  # classification
+        self.assertEqual(
+            create_receipt_items_from_proof_prediction(self.proof, proof_prediction),
+            [],
+        )
 
 
 class ReceiptItemQuerySetTest(TestCase):

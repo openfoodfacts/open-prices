@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 # in the Receipt model.
 RECEIPT_SCHEMA_VERSION = "2.1"
 
+# Gemini model max payload size is 20MB: to prevent the payload from being too
+# large, we resize the images before upload
+RECEIPT_IMAGE_MAX_SIZE = 1024
+
 
 class ReceiptItemType(BaseModel):
     type: Literal["PRODUCT", "CATEGORY"] = Field(
@@ -203,11 +207,7 @@ class Receipt(BaseModel):
 
 def extract_from_receipt(image: np.ndarray) -> JSONType | None:
     """Extract receipt information from an image."""
-    # Gemini model max payload size is 20MB
-    # To prevent the payload from being too large, we resize the images before
-    # upload
-    max_size = 1024
-    image = generate_image_thumbnail_cv2(image, max_size)
+    image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
     prompt = "Extract all relevant information, use empty strings for unknown values."
     with genai.Client(
         credentials=common_google.get_google_credentials(),
@@ -270,26 +270,30 @@ def create_receipt_items_from_proof_prediction(
 ) -> list[ReceiptItem]:
     """Create receipt items from a proof prediction containing receipt item
     detections.
-    Also looks up Prices table for similar product name and location to try to
-    extract the product code.
+    Also enriches the predicted items:
+    - product code: looks up Prices table for similar product name and location
+    - organic: for raw products (type=CATEGORY), if the location is organic only
 
     :param proof: the Proof instance to associate the ReceiptItems with
     :param proof_prediction: the ProofPrediction instance containing the
         receipt items detections
     :return: the list of ReceiptItem instances created
     """
-    if proof_prediction.model_name != common_google.GEMINI_MODEL_NAME:
+    if (
+        proof_prediction.type
+        != proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
+    ):
         logger.error(
-            "Proof prediction model %s is not a receipt extraction",
-            proof_prediction.model_name,
+            "Proof prediction %s (type %s) is not a receipt extraction",
+            proof_prediction.id,
+            proof_prediction.type,
         )
         return []
 
+    predicted_items = proof_prediction.data.get("items", [])
     # For every predicted item product name, look up a corresponding Price
     product_names = [
-        item.get("product_name")
-        for item in proof_prediction.data.get("items", [])
-        if item.get("product_name")
+        item.get("product_name") for item in predicted_items if item.get("product_name")
     ]
     product_lookup = get_product_codes_from_existing_prices(proof, product_names)
 
@@ -298,7 +302,7 @@ def create_receipt_items_from_proof_prediction(
     location_is_organic_only = bool(proof.location and proof.location.is_organic_only)
 
     created = []
-    for index, predicted_item in enumerate(proof_prediction.data.get("items", [])):
+    for index, predicted_item in enumerate(predicted_items):
         # Check if we have a matching product code
         # for the predicted product name
         matching_product_code = product_lookup.get(predicted_item.get("product_name"))
@@ -339,19 +343,19 @@ def run_and_save_receipt_extraction_prediction(
         logger.debug("Skipping proof %s, not of type RECEIPT", proof.id)
         return None
 
-    if ProofPrediction.objects.filter(
-        proof=proof, model_name=common_google.GEMINI_MODEL_NAME
-    ).exists():
+    existing_predictions = ProofPrediction.objects.filter(
+        proof=proof, type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
+    )
+    if existing_predictions.exists():
         if overwrite:
-            logger.info("Overwriting existing type prediction for proof %s", proof.id)
-            ProofPrediction.objects.filter(
-                proof=proof, model_name=common_google.GEMINI_MODEL_NAME
-            ).delete()
+            logger.info(
+                "Overwriting existing receipt extraction prediction for proof %s",
+                proof.id,
+            )
+            existing_predictions.delete()
         else:
             logger.debug(
-                "Proof %s already has a prediction for model %s",
-                proof.id,
-                common_google.GEMINI_MODEL_NAME,
+                "Proof %s already has a receipt extraction prediction", proof.id
             )
             return None
 
