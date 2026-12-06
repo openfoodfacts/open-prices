@@ -25,11 +25,25 @@ logger = logging.getLogger(__name__)
 
 # The schema version must be changed every time we introduce a breaking change
 # in the Receipt model.
-RECEIPT_SCHEMA_VERSION = "2.1"
+RECEIPT_SCHEMA_VERSION = "2.2"
 
 # Gemini model max payload size is 20MB: to prevent the payload from being too
-# large, we resize the images before upload
-RECEIPT_IMAGE_MAX_SIZE = 1024
+# large, we resize the images before upload.
+# Receipts are often long & narrow: with a smaller image (ex: 1024), the text
+# becomes too small to read (missing items, wrong dates & totals).
+# Note: the number of input tokens doesn't depend on the image size, but on the
+# media resolution (see below)
+RECEIPT_IMAGE_MAX_SIZE = 2048
+# The media resolution sets the number of tokens used by the model to "see" the
+# image (default: HIGH). ULTRA_HIGH: ~+1100 input tokens, but much better
+# results on long receipts. On the existing predictions, the issues (missing
+# items, wrong dates) increase from a height/width ratio of 2.5 (~13% of the
+# receipts): ULTRA_HIGH is only used for these tall receipts.
+# See https://github.com/openfoodfacts/open-prices/wiki/Benchmark-receipt-metadata-prediction
+RECEIPT_TALL_IMAGE_RATIO = 2.5
+RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION = (
+    genai.types.PartMediaResolutionLevel.MEDIA_RESOLUTION_ULTRA_HIGH
+)
 
 
 class ReceiptItemType(BaseModel):
@@ -198,6 +212,13 @@ class Receipt(BaseModel):
         "format (e.g. 'USD', 'EUR'). It should be null if the currency is not "
         "known. Example: 'EUR'",
     )
+    item_count: int | None = Field(
+        ...,
+        description="the number of articles (products) bought, as printed on the "
+        "receipt (ex: '15 ARTICLES'). It counts the quantities (2 x milk = 2), "
+        "not the receipt lines. It should be null if not printed on the receipt "
+        "(don't compute it from the items).",
+    )
     items: list[ReceiptItemType] = Field(
         ...,
         description="the list of items bought. It should be an empty list if no "
@@ -205,10 +226,29 @@ class Receipt(BaseModel):
     )
 
 
+def get_receipt_image_media_resolution(
+    image: np.ndarray,
+) -> genai.types.PartMediaResolutionLevel | None:
+    """Return the media resolution to use for a receipt image: higher for tall
+    receipts (see RECEIPT_TALL_IMAGE_RATIO), None (default) otherwise.
+
+    :param image: the (original) image, as a numpy array
+    """
+    height, width = image.shape[:2]
+    if width and height / width >= RECEIPT_TALL_IMAGE_RATIO:
+        return RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION
+    return None
+
+
 def extract_from_receipt(image: np.ndarray) -> JSONType | None:
-    """Extract receipt information from an image."""
+    """Extract receipt information from an image.
+
+    The media resolution used is added to the extracted data
+    (`image_media_resolution`).
+    """
+    media_resolution = get_receipt_image_media_resolution(image)
     image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
-    prompt = "Extract all relevant information, use empty strings for unknown values."
+    prompt = "Extract all relevant information, use null for unknown values."
     with genai.Client(
         credentials=common_google.get_google_credentials(),
         project=settings.GOOGLE_PROJECT,
@@ -217,9 +257,16 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
             model=common_google.GEMINI_MODEL_VERSION,
             contents=[
                 prompt,
-                genai.types.Part.from_bytes(
-                    data=convert_image(image, format="webp", quality=80),
-                    mime_type="image/webp",
+                genai.types.Part(
+                    inline_data=genai.types.Blob(
+                        data=convert_image(image, format="webp", quality=80),
+                        mime_type="image/webp",
+                    ),
+                    media_resolution=(
+                        genai.types.PartMediaResolution(level=media_resolution)
+                        if media_resolution
+                        else None
+                    ),
                 ),
             ],
             config=common_google.get_generation_config(
@@ -229,10 +276,15 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
     # Sometimes the response is not valid JSON, we try to parse it and return
     # None
     try:
-        return json.loads(response.text) if response.text else None
+        data = json.loads(response.text) if response.text else None
     except json.JSONDecodeError:
         logger.warning("Error decoding receipt extraction response: %s", response.text)
         return None
+    if data:
+        data["image_media_resolution"] = (
+            media_resolution.value if media_resolution else None
+        )
+    return data
 
 
 def get_product_codes_from_existing_prices(
