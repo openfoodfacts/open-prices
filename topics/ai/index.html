@@ -940,6 +940,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#llm-opt-out" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LLM opt-out
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#providers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1430,6 +1441,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#llm-opt-out" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LLM opt-out
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#providers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1557,6 +1579,13 @@
 </tbody>
 </table>
 <p>All models run asynchronously (Django Q tasks) when a proof is created (or when a price tag is added manually). They can be disabled with <code>ENABLE_ML_PREDICTIONS</code> (proofs &amp; price tags, disabled by default in local dev), and OCR with <code>ENABLE_OCR</code>. The <code>run_ml_models</code> command ignores these settings.</p>
+<h2 id="llm-opt-out">LLM opt-out</h2>
+<p>Users can choose that their proofs are not processed by the LLMs (external providers): the <code>Proof.ready_for_llm_processing</code> field, set by the client on upload (default: <code>True</code>, can't be changed afterwards).</p>
+<ul>
+<li>When <code>False</code>, the LLM models are skipped: receipt extraction, receipt anonymization &amp; price tag extraction (also the re-extraction when a price tag bounding box is updated, and the <code>run_ml_models</code> command). The functions running them also check the field. Our own models (Triton) still run</li>
+<li>Draft proofs (AI-assisted upload) can't be uploaded with <code>ready_for_llm_processing=false</code></li>
+<li><code>ready_for_price_tag_validation</code> can't be set either: the community validation relies on the price tag extraction</li>
+</ul>
 <p>The code lives in <code>open_prices/proofs/ml/</code> (and <a href="https://github.com/openfoodfacts/openfoodfacts-python">openfoodfacts-python</a>)</p>
 <h2 id="providers">Providers</h2>
 <ul>

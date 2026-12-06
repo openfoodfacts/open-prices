@@ -1855,6 +1855,7 @@ uv<span class="w"> </span>run<span class="w"> </span>pip-audit<span class="w"> <
 <li><code>price_tag_classification</code> (classify the price tag image, only on the price tags that existed before the command started: the new ones are processed by the <code>PriceTag</code> <code>post_save</code> signal)</li>
 <li><code>price_tag_extraction</code> (Gemini extraction of price tags, same as above)</li>
 </ul>
+<p>The LLM models (<code>proof_receipt_extraction</code> &amp; <code>price_tag_extraction</code>) skip the proofs whose user opted out (<code>ready_for_llm_processing</code> is <code>False</code>, see the "LLM opt-out" section in <code>docs/topics/ai/README.md</code>).</p>
 <p>If you want to run only specific models, you can pass their names with the <code>--types</code> flag: only these models are run. You can pass multiple model names separated by commas. For example, to run only the <code>proof_classification</code> and <code>proof_price_tag_detection</code> models, you can run:</p>
 <div class="highlight"><pre><span></span><code>make<span class="w"> </span>cli<span class="w"> </span><span class="nv">args</span><span class="o">=</span><span class="s1">'run_ml_models --types proof_classification,proof_price_tag_detection --apply'</span>
 </code></pre></div>
