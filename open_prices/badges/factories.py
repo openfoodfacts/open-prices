@@ -10,7 +10,11 @@ class BadgeFactory(DjangoModelFactory):
     class Meta:
         model = Badge
 
-    name = factory.Faker("name")
+    class Params:
+        name_faker = factory.Faker("name")
+
+    # name must be unique: add a sequence suffix to avoid random collisions
+    name = factory.LazyAttributeSequence(lambda x, n: f"{x.name_faker} {n}")
     metric = factory.fuzzy.FuzzyChoice(
         [choice[0] for choice in badge_constants.METRIC_CHOICES]
     )
