@@ -10,7 +10,7 @@ Documentation on the machine learning models and prediction pipelines used in Op
 | Price tag classification | predicts the price tag quality (invalid, medium, high) | each price tag | Triton (`price_tag_classification`) | `PriceTagPrediction` (`PRICE_TAG_CLF`) | [Hugging Face](https://huggingface.co/openfoodfacts/price-tag-classification) |
 | Price tag extraction | extracts the product, price, discount... | each price tag (including invalid ones, temporarily) | Gemini | `PriceTagPrediction` (`PRICE_TAG_EXTRACTION`) | |
 | Price tag extraction (WIP) | same as above, with a fine-tuned Qwen3 model (to replace Gemini) | | | | WIP, not integrated yet. [Hugging Face](https://huggingface.co/openfoodfacts/price-tag-extractor) |
-| Receipt extraction | extracts the shop, date & items | `RECEIPT` proofs | Gemini | `ProofPrediction` (`RECEIPT_EXTRACTION`) | |
+| Receipt extraction | extracts the shop, date, total, printed article count & items (schema 2.2, image resized to 2048px & sent with the `ULTRA_HIGH` media resolution: long receipts are hard to read otherwise) | `RECEIPT` proofs | Gemini | `ProofPrediction` (`RECEIPT_EXTRACTION`) | [Benchmark](https://github.com/openfoodfacts/open-prices/wiki/Benchmark-receipt-metadata-prediction) |
 | Receipt anonymization | detects personal info (names, fidelity card ids) to hide with black boxes | `RECEIPT` proofs (draft only) | PaddleOCR + LLM (OpenAI-compatible API) | `ProofPrediction` (`RECEIPT_ANONYMIZATION`), deleted once the proof is no longer a draft | |
 
 All models run asynchronously (Django Q tasks) when a proof is created (or when a price tag is added manually). On proof creation, they can be disabled with `ENABLE_ML_PREDICTIONS` (and OCR with `ENABLE_OCR`).

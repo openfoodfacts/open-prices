@@ -61,7 +61,12 @@ from open_prices.proofs.ml.price_tags import (
 )
 from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
 from open_prices.proofs.ml.receipts import (
+    RECEIPT_IMAGE_MAX_SIZE,
+    RECEIPT_IMAGE_MEDIA_RESOLUTION,
+    RECEIPT_SCHEMA_VERSION,
+    Receipt,
     create_receipt_items_from_proof_prediction,
+    extract_from_receipt,
     get_product_codes_from_existing_prices,
     run_and_save_receipt_extraction_prediction,
 )
@@ -2164,6 +2169,41 @@ class CreateReceiptItemsFromProofPredictionTest(TestCase):
         )
         created = create_receipt_items_from_proof_prediction(proof, proof_prediction)
         self.assertFalse(created[0].predicted_data["organic"])
+
+
+class ExtractFromReceiptTest(TestCase):
+    def test_receipt_schema(self):
+        self.assertEqual(RECEIPT_SCHEMA_VERSION, "2.2")
+        self.assertIn("item_count", Receipt.model_json_schema()["properties"])
+
+    def test_extract_from_receipt(self):
+        # long & narrow receipt
+        image = np.zeros((6000, 1000, 3), dtype=np.uint8)
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.genai.Client"
+        ) as mock_client_class:
+            mock_client = mock_client_class.return_value.__enter__.return_value
+            mock_client.models.generate_content.return_value.text = json.dumps(
+                {"store_name": "Monoprix", "item_count": 12, "items": []}
+            )
+            data = extract_from_receipt(image)
+        self.assertEqual(
+            data, {"store_name": "Monoprix", "item_count": 12, "items": []}
+        )
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        prompt, image_part = call_kwargs["contents"]
+        self.assertIn("null", prompt)
+        self.assertEqual(call_kwargs["config"].response_schema, Receipt)
+        # image: resized & sent with the media resolution
+        self.assertEqual(
+            image_part.media_resolution.level, RECEIPT_IMAGE_MEDIA_RESOLUTION
+        )
+        self.assertEqual(image_part.inline_data.mime_type, "image/webp")
+        sent_image = cv2.imdecode(
+            np.frombuffer(image_part.inline_data.data, dtype=np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        self.assertEqual(sent_image.shape[:2], (RECEIPT_IMAGE_MAX_SIZE, 341))
 
 
 class RunAndSaveReceiptExtractionPredictionTest(TestCase):

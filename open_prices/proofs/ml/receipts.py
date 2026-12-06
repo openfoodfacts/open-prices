@@ -25,11 +25,20 @@ logger = logging.getLogger(__name__)
 
 # The schema version must be changed every time we introduce a breaking change
 # in the Receipt model.
-RECEIPT_SCHEMA_VERSION = "2.1"
+RECEIPT_SCHEMA_VERSION = "2.2"
 
 # Gemini model max payload size is 20MB: to prevent the payload from being too
-# large, we resize the images before upload
-RECEIPT_IMAGE_MAX_SIZE = 1024
+# large, we resize the images before upload.
+# Receipts are often long & narrow: with a smaller image (ex: 1024), the text
+# becomes too small to read (missing items, wrong dates & totals)
+RECEIPT_IMAGE_MAX_SIZE = 2048
+# The media resolution sets the number of tokens used by the model to "see" the
+# image (default: HIGH). ULTRA_HIGH: ~+1100 input tokens, but much better
+# results on long receipts.
+# See https://github.com/openfoodfacts/open-prices/wiki/Benchmark-receipt-metadata-prediction
+RECEIPT_IMAGE_MEDIA_RESOLUTION = (
+    genai.types.PartMediaResolutionLevel.MEDIA_RESOLUTION_ULTRA_HIGH
+)
 
 
 class ReceiptItemType(BaseModel):
@@ -198,6 +207,13 @@ class Receipt(BaseModel):
         "format (e.g. 'USD', 'EUR'). It should be null if the currency is not "
         "known. Example: 'EUR'",
     )
+    item_count: int | None = Field(
+        ...,
+        description="the number of articles (products) bought, as printed on the "
+        "receipt (ex: '15 ARTICLES'). It counts the quantities (2 x milk = 2), "
+        "not the receipt lines. It should be null if not printed on the receipt "
+        "(don't compute it from the items).",
+    )
     items: list[ReceiptItemType] = Field(
         ...,
         description="the list of items bought. It should be an empty list if no "
@@ -208,7 +224,7 @@ class Receipt(BaseModel):
 def extract_from_receipt(image: np.ndarray) -> JSONType | None:
     """Extract receipt information from an image."""
     image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
-    prompt = "Extract all relevant information, use empty strings for unknown values."
+    prompt = "Extract all relevant information, use null for unknown values."
     with genai.Client(
         credentials=common_google.get_google_credentials(),
         project=settings.GOOGLE_PROJECT,
@@ -217,9 +233,14 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
             model=common_google.GEMINI_MODEL_VERSION,
             contents=[
                 prompt,
-                genai.types.Part.from_bytes(
-                    data=convert_image(image, format="webp", quality=80),
-                    mime_type="image/webp",
+                genai.types.Part(
+                    inline_data=genai.types.Blob(
+                        data=convert_image(image, format="webp", quality=80),
+                        mime_type="image/webp",
+                    ),
+                    media_resolution=genai.types.PartMediaResolution(
+                        level=RECEIPT_IMAGE_MEDIA_RESOLUTION
+                    ),
                 ),
             ],
             config=common_google.get_generation_config(
