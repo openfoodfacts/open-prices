@@ -2329,7 +2329,6 @@ dev = [
     { name = "pydot" },
     { name = "pyparsing" },
     { name = "ruff" },
-    { name = "toml-sort" },
     { name = "types-requests" },
     { name = "types-tqdm" },
 ]
@@ -2376,7 +2375,6 @@ dev = [
     { name = "pydot", specifier = ">=4.0.1,<5.0.0" },
     { name = "pyparsing", specifier = ">=3.3.3,<4.0.0" },
     { name = "ruff", specifier = "<0.18" },
-    { name = "toml-sort", specifier = ">=0.26.0,<0.27.0" },
     { name = "types-requests", specifier = ">=2.33.0.20261030,<3.0.0" },
     { name = "types-tqdm", specifier = ">=4.70.0.20261204,<5.0.0" },
 ]
@@ -3992,18 +3990,6 @@ wheels = [
 ]
 
 [[package]]
-name = "toml-sort"
-version = "0.26.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "tomlrt" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/10/d5/674285a574e58b403bf16864187a71f9bcd800e3d9365a3f8904ba96feee/toml_sort-0.26.0.tar.gz", hash = "sha256:817472aa1f1aff3d8897db694022e070879ca71cc95ae1216604d00f355c2e8d", size = 13385, upload-time = "2026-11-14T23:14:44.383Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/56/74/2c3efe9387a9b33c99f789fb6e5776426ed575fb809dd4dade905879fcd7/toml_sort-0.26.0-py3-none-any.whl", hash = "sha256:03090d3d1a3e2c059059090e5be4a6d040ecb070ee44f02f3f44a1dc84a9cde0", size = 12727, upload-time = "2026-11-14T23:14:45.367Z" },
-]
-
-[[package]]
 name = "tomli"
 version = "2.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -4064,19 +4050,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/19/75/241269d1da26b624c0d5e110e8149093c759b7a286138f4efd61a60e75fe/tomli_w-1.2.0.tar.gz", hash = "sha256:2dd14fac5a47c27be9cd4c976af5a12d87fb1f0b4512f81d69cce3b35ae25021", size = 7184, upload-time = "2025-01-15T12:07:24.262Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c7/18/c86eb8e0202e32dd3df50d43d7ff9854f8e0603945ff398974c1d91ac1ef/tomli_w-1.2.0-py3-none-any.whl", hash = "sha256:188306098d013b691fcadc011abd66727d3c414c571bb01b1a174ba8c983cf90", size = 6675, upload-time = "2025-01-15T12:07:22.074Z" },
-]
-
-[[package]]
-name = "tomlrt"
-version = "2.3.5"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "typing-extensions", version = "4.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5'" },
-    { name = "typing-extensions", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.12'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/69/84/dd596fedb55f2f5017bab4ce0fa8546eed36bfa858e12851fc8756d93be2/tomlrt-2.3.5.tar.gz", hash = "sha256:a1d37de4c031d802b3aa6dfb41045ba273ce86ff542de5d90c959f43c0809626", size = 358483, upload-time = "2026-12-04T12:34:07.295Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/ce/78cfc5e7d4785aa9d135a3a830caeee1cb4b490e7b81d231a956d8032553/tomlrt-2.3.5-py3-none-any.whl", hash = "sha256:f39174142230f5a96db042c36e3d63aa07fae98acaf7715d4f76ee9007e32e52", size = 140386, upload-time = "2026-12-04T12:34:05.957Z" },
 ]
 
 [[package]]

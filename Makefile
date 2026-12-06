@@ -98,12 +98,6 @@ log:
 # Quality    #
 #------------#
 
-toml-check:
-	${DOCKER_COMPOSE} run --rm --no-deps api toml-sort --check pyproject.toml
-
-toml-lint:
-	${DOCKER_COMPOSE} run --rm --no-deps api toml-sort --in-place pyproject.toml
-
 mypy:
 	${DOCKER_COMPOSE} run --rm --no-deps api mypy .
 
@@ -115,7 +109,7 @@ api-schema-check:
 	@echo "🥫 Checking OpenAPI schema …"
 	${DOCKER_COMPOSE_TEST} run --rm --no-deps api python3 manage.py spectacular --api-version api --validate --fail-on-warn --file /dev/null
 
-checks: toml-check mypy docs api-schema-check
+checks: mypy docs api-schema-check
 
 tests: django-tests
 
