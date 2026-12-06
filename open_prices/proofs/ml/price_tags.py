@@ -532,6 +532,13 @@ def run_and_save_price_tag_extraction(
         failed
     """
     proof = price_tag.proof
+    if not proof.ready_for_llm_processing:
+        logger.debug(
+            "Skipping price tag %s, proof %s not ready for LLM processing",
+            price_tag.id,
+            proof.id,
+        )
+        return None
     if proof.file_path_full is None or not Path(proof.file_path_full).exists():
         logger.error("Proof file not found: %s", proof.file_path_full)
         return None
@@ -609,6 +616,13 @@ def update_price_tag_extraction(price_tag_id: int) -> PriceTagPrediction | None:
         return None
 
     proof = price_tag.proof
+    if not proof.ready_for_llm_processing:
+        logger.debug(
+            "Skipping price tag %s, proof %s not ready for LLM processing",
+            price_tag.id,
+            proof.id,
+        )
+        return None
     if proof.file_path_full is None or not Path(proof.file_path_full).exists():
         logger.error("Proof file not found: %s", proof.file_path_full)
         return None

@@ -107,6 +107,16 @@ def validate_proof_type_price_tag_rules(instance):
                 "ready_for_price_tag_validation",
                 f"Can only be set if type is {proof_constants.TYPE_PRICE_TAG}",
             )
+    # the price tag validation relies on the price tag extraction (LLM)
+    if (
+        instance.ready_for_price_tag_validation
+        and not instance.ready_for_llm_processing
+    ):
+        utils.add_validation_error(
+            errors,
+            "ready_for_price_tag_validation",
+            "Can only be set if ready_for_llm_processing is True",
+        )
     return errors
 
 
