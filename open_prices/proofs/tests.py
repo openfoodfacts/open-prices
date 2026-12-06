@@ -2322,6 +2322,74 @@ class RunAndSaveReceiptExtractionPredictionTest(TestCase):
         )
 
 
+class ReceiptItemsCreationDraftProofTest(TestCase):
+    """Draft proofs: the receipt items are created once the proof is finalized
+    (with its location), whatever finishes last (extraction or finalization)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.location = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        PriceFactory(
+            product_name="NUTELLA 400G",
+            product_code="3017620422003",
+            location_osm_id=cls.location.osm_id,
+            location_osm_type=cls.location.osm_type,
+        )
+        cls.image = np.zeros((10, 10, 3), dtype=np.uint8)
+
+    def run_extraction(self, proof):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={
+                "items": [
+                    {"product_name": "NUTELLA 400G", "type": "PRODUCT", "price": 3.5}
+                ]
+            },
+        ):
+            return run_and_save_receipt_extraction_prediction(self.image, proof)
+
+    def finalize(self, proof):
+        proof.location_osm_id = self.location.osm_id
+        proof.location_osm_type = self.location.osm_type
+        proof.draft = False
+        proof.save()
+
+    def assert_receipt_item_enriched(self, proof):
+        self.assertEqual(proof.receipt_items.count(), 1)
+        self.assertEqual(
+            proof.receipt_items.first().predicted_data["predicted_product_code"],
+            "3017620422003",
+        )
+
+    def test_non_draft_proof(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        self.run_extraction(proof)
+        self.assert_receipt_item_enriched(proof)
+
+    def test_draft_proof_extraction_then_finalization(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        self.assertIsNotNone(self.run_extraction(proof))
+        self.assertEqual(proof.receipt_items.count(), 0)
+        self.finalize(proof)
+        self.assert_receipt_item_enriched(proof)
+        # saving the proof again doesn't create duplicates
+        proof.save()
+        self.assertEqual(proof.receipt_items.count(), 1)
+
+    def test_draft_proof_finalization_then_extraction(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        # the extraction task got the proof before its finalization
+        outdated_proof = Proof.all_objects.get(id=proof.id)
+        self.finalize(proof)
+        self.assertEqual(proof.receipt_items.count(), 0)
+        self.run_extraction(outdated_proof)
+        self.assert_receipt_item_enriched(proof)
+
+
 class ReceiptLocationSuggestionsTest(TestCase):
     @classmethod
     def setUpTestData(cls):

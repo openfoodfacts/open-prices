@@ -378,6 +378,34 @@ def create_receipt_items_from_proof_prediction(
     return created
 
 
+def create_receipt_items_if_missing(proof: Proof) -> list[ReceiptItem]:
+    """Create the receipt items of a receipt proof from its receipt extraction
+    prediction, if the proof is not a draft and has no receipt items yet.
+
+    Called at the end of the receipt extraction, and when a draft proof is
+    finalized (see proof_post_save_create_receipt_items_non_draft_proof):
+    the last one creates the items. Draft proofs have no location yet, so
+    waiting for the finalization allows the items to be enriched with it.
+
+    :param proof: the Proof instance
+    :return: the list of ReceiptItem instances created
+    """
+    if ReceiptItem.objects.filter(proof_id=proof.id).exists():
+        return []
+    proof_prediction = ProofPrediction.objects.filter(
+        proof_id=proof.id,
+        type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+    ).first()
+    if proof_prediction is None:
+        return []
+    # read the proof from DB: the instance can be outdated (async task started
+    # before the proof was finalized)
+    proof = Proof.all_objects.filter(id=proof.id, draft=False).first()
+    if proof is None:
+        return []
+    return create_receipt_items_from_proof_prediction(proof, proof_prediction)
+
+
 def run_and_save_receipt_extraction_prediction(
     image: np.ndarray | None, proof: Proof, overwrite: bool = False
 ) -> ProofPrediction | None:
@@ -436,7 +464,8 @@ def run_and_save_receipt_extraction_prediction(
             model_version=common_google.GEMINI_MODEL_VERSION,
             data=prediction,
         )
-        create_receipt_items_from_proof_prediction(proof, proof_prediction)
+        # draft proofs: the items are created once the proof is finalized
+        create_receipt_items_if_missing(proof)
         return proof_prediction
     except Exception as e:
         logger.exception(e)

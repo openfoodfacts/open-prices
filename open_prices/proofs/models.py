@@ -626,6 +626,24 @@ def proof_post_save_delete_receipt_anonymization_prediction_non_draft_proof(
         ).delete()
 
 
+@receiver(signals.post_save, sender=Proof)
+def proof_post_save_create_receipt_items_non_draft_proof(
+    sender, instance, created, **kwargs
+):
+    """Create the receipt items once the proof is not in draft mode anymore
+    (if the receipt extraction is already done), now that its location is
+    known (see create_receipt_items_if_missing)."""
+    if (
+        not created
+        and instance.draft is False
+        and instance.type == proof_constants.TYPE_RECEIPT
+    ):
+        # Import here to avoid circular imports
+        from open_prices.proofs.ml.receipts import create_receipt_items_if_missing
+
+        create_receipt_items_if_missing(instance)
+
+
 @receiver(signals.post_save, sender=ProofPrediction)
 def proof_prediction_post_create_increment_counts(sender, instance, created, **kwargs):
     if created:
