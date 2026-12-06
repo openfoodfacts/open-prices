@@ -97,6 +97,8 @@ def base_upload(request: Request, draft: bool = False) -> Response:
     if draft and not serializer.validated_data.get("ready_for_llm_processing", True):
         # Draft proofs are processed by the LLM models (AI-assisted pages)
         (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
+        if image_thumb_path:
+            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
         return Response(
             {
                 "detail": "A draft proof cannot be uploaded with ready_for_llm_processing=false."

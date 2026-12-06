@@ -1115,20 +1115,23 @@ class ProofDraftUploadApiTest(TestCase):
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
         self.assertEqual(response.data["type"], proof_constants.TYPE_RECEIPT)
 
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_draft_upload_not_ready_for_llm_processing_not_allowed(self):
         # the draft proofs are processed by the LLM models (AI-assisted pages)
+        file = create_fake_image(color="green")
+        file.name = "proof.webp"  # image mimetype: a thumbnail is generated
         response = self.client.post(
             self.url,
-            {
-                **self.data,
-                "file": create_fake_image(color="green"),
-                "ready_for_llm_processing": False,
-            },
+            {**self.data, "file": file, "ready_for_llm_processing": False},
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("ready_for_llm_processing", response.data["detail"])
         self.assertEqual(Proof.all_objects.count(), 0)
+        # the uploaded image & its thumbnail are deleted
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
 
 
 class ProofDraftPartialUpdateApiTest(TestCase):
