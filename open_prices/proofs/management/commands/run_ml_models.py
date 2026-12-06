@@ -124,10 +124,14 @@ class Command(BaseCommand):
                 Q(predictions__model_name=PRICE_TAG_DETECTOR_MODEL_NAME)
             )
         if "proof_receipt_extraction" in types:
+            # LLM model: the proofs not ready for LLM processing never get
+            # this prediction, consider them done (otherwise they would be
+            # selected at every run, and fill the --limit). See also below
             exclusion_filters_list.append(
                 Q(
                     predictions__type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
                 )
+                | Q(ready_for_llm_processing=False)
             )
 
         exclusion_filter = exclusion_filters_list.pop()
@@ -148,6 +152,10 @@ class Command(BaseCommand):
             # Order by -id to process the most recent proofs first
             .order_by("-id")
         )
+        # LLM model only: also exclude the proofs not ready for LLM processing
+        # that don't have any prediction yet (selected by the first filter)
+        if [t for t in types if t in PROOF_MODELS] == ["proof_receipt_extraction"]:
+            proofs = proofs.filter(ready_for_llm_processing=True)
 
         if limit:
             proofs = proofs[:limit]
@@ -197,6 +205,13 @@ class Command(BaseCommand):
             price_tags = price_tags.exclude(
                 predictions__type=proof_constants.PRICE_TAG_EXTRACTION_TYPE
             )
+            # LLM model: the price tags not ready for LLM processing never get
+            # this prediction. When it's the only model requested, exclude them
+            # (otherwise they would be selected at every run, and fill the
+            # --limit). With the classification, they are selected until
+            # they are classified (the extraction is skipped below)
+            if "price_tag_classification" not in types:
+                price_tags = price_tags.exclude(proof__ready_for_llm_processing=False)
 
         if limit:
             price_tags = price_tags[:limit]

@@ -3082,6 +3082,77 @@ class RunMLModelsCommandTest(TestCase):
         mock_receipt_extraction.assert_not_called()
         mock_price_tag_extraction.assert_not_called()
 
+    def test_llm_models_limit_not_filled_by_proofs_not_ready_for_llm_processing(
+        self,
+    ):
+        # created in this order: the ones not ready are the newest
+        price_tag = PriceTagFactory(
+            proof=ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        )
+        PriceTagFactory(
+            proof=ProofFactory(
+                type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+            )
+        )
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        ProofFactory(type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False)
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_extraction"
+            ) as mock_price_tag_extraction,
+        ):
+            # the newest proof / price tag (not ready) doesn't take the only slot
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_receipt_extraction,price_tag_extraction",
+                "--limit",
+                "1",
+                stdout=io.StringIO(),
+            )
+        mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
+        mock_price_tag_extraction.assert_called_once_with(price_tag)
+
+    def test_proof_jobs_limit_not_filled_by_classified_proofs_not_ready_for_llm_processing(
+        self,
+    ):
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        # newest: already classified, never gets the receipt extraction
+        receipt_proof_not_ready = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+        )
+        ProofPredictionFactory(
+            proof=receipt_proof_not_ready,
+            model_name=proof_classification_model_config.model_name,
+        )
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+        ):
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_classification,proof_receipt_extraction",
+                "--limit",
+                "1",
+                stdout=io.StringIO(),
+            )
+        mock_classification.assert_called_once_with(None, receipt_proof)
+        mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
+
 
 @override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
 class ProofMLSignalTest(TestCase):
