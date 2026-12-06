@@ -34,7 +34,7 @@ graph TD
     J --> J0["run_and_save_receipt_extraction_prediction"]
     J0 --> J1["extract_from_receipt<br/>Gemini API"]
     J1 --> J2["ProofPrediction.create<br/>type=RECEIPT_EXTRACTION<br/>(+ predicted_locations)"]
-    J2 --> J3["create_receipt_items_if_missing<br/>(skipped while the proof is a draft)"]
+    J2 --> J3["create_receipt_items_if_missing<br/>(skipped while the proof is a draft,<br/>or if already created)"]
     J3 --> J4["FOR EACH item:<br/>ReceiptItem.create<br/>(enriched with the proof location)"]
 
     A -->|"post_save signal (update)<br/>proof.type == TYPE_RECEIPT and not proof.draft"| N["proof_post_save_create_receipt_items_non_draft_proof"]
@@ -87,7 +87,7 @@ graph TD
 - Green border: synchronous execution.
 - Red border: asynchronous execution (django-q task).
 - Each proof ML model has its own `post_save` signal (on creation only), which checks the proof type (and draft status) before queuing its task. Each task opens the proof image itself (skipped if the file is missing or not a supported image type).
-- Receipt items are created from the receipt extraction once the proof is not a draft (and has no items yet): at the end of the extraction, or when a draft proof is finalized, whichever comes last. Draft proofs have no location yet, which is needed to enrich the items (product codes from the existing prices of the location, organic-only shops).
+- Receipt items are created from the receipt extraction once the proof is not a draft, and only once (`receipt_items_created_at` is then set in the prediction data, so that deleted items are not created again): at the end of the extraction, or when a draft proof is finalized, whichever comes last. Draft proofs have no location yet, which is needed to enrich the items (product codes from the existing prices of the location, organic-only shops).
 - Price tags created automatically (from a proof detection) and manually (by a user) go through the same `post_save` signal, which runs classification and extraction in parallel (one task per price tag).
 
 ## Configuration

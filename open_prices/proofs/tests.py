@@ -69,6 +69,7 @@ from open_prices.proofs.ml.receipt_location import (
 )
 from open_prices.proofs.ml.receipts import (
     RECEIPT_IMAGE_MAX_SIZE,
+    RECEIPT_ITEMS_CREATED_AT_KEY,
     RECEIPT_SCHEMA_VERSION,
     RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION,
     Receipt,
@@ -2392,6 +2393,26 @@ class ReceiptItemsCreationDraftProofTest(TestCase):
         # only the prediction is read
         with self.assertNumQueries(1):
             self.assertEqual(create_receipt_items_if_missing(proof), [])
+        self.assertEqual(proof.receipt_items.count(), 0)
+
+    def test_receipt_items_created_once(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        proof_prediction = self.run_extraction(proof)
+        self.assert_receipt_item_enriched(proof)
+        # the prediction is flagged, its data is not enriched
+        proof_prediction.refresh_from_db()
+        self.assertIn(RECEIPT_ITEMS_CREATED_AT_KEY, proof_prediction.data)
+        self.assertNotIn("predicted_product_code", proof_prediction.data["items"][0])
+        # no rerun: only the prediction is read
+        with self.assertNumQueries(1):
+            self.assertEqual(create_receipt_items_if_missing(proof), [])
+        # deleted items are not created again
+        proof.receipt_items.all().delete()
+        proof.save()
         self.assertEqual(proof.receipt_items.count(), 0)
 
     def test_draft_proof_finalization_then_extraction(self):
