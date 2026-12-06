@@ -160,6 +160,8 @@ This runs the following models, on the proofs & price tags that don't have their
 - `price_tag_classification` (classify the price tag image, only on the price tags that existed before the command started: the new ones are processed by the `PriceTag` `post_save` signal)
 - `price_tag_extraction` (Gemini extraction of price tags, same as above)
 
+The LLM models (`proof_receipt_extraction` & `price_tag_extraction`) skip the proofs whose user opted out (`ready_for_llm_processing` is `False`, see the "LLM opt-out" section in `docs/topics/ai/README.md`).
+
 If you want to run only specific models, you can pass their names with the `--types` flag: only these models are run. You can pass multiple model names separated by commas. For example, to run only the `proof_classification` and `proof_price_tag_detection` models, you can run:
 
 ```bash

@@ -496,6 +496,8 @@ class PriceTagViewSet(
             ml_predictions_enabled()
             # Only run the extraction if the bounding box has changed
             and previous_bounding_box != price_tag.bounding_box
+            # The extraction is an LLM: skipped if the user opted out
+            and price_tag.proof.ready_for_llm_processing
         ):
             async_task(
                 "open_prices.proofs.ml.price_tags.update_price_tag_extraction",

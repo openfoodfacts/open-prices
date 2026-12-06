@@ -19,7 +19,7 @@ All models run asynchronously (Django Q tasks) when a proof is created (or when 
 
 Users can choose that their proofs are not processed by the LLMs (external providers): the `Proof.ready_for_llm_processing` field, set by the client on upload (default: `True`, can't be changed afterwards).
 
-- When `False`, the LLM models are skipped: receipt extraction, receipt anonymization & price tag extraction. The functions running them also check the field. Our own models (Triton) still run
+- When `False`, the LLM models are skipped: receipt extraction, receipt anonymization & price tag extraction (also the re-extraction when a price tag bounding box is updated, and the `run_ml_models` command). The functions running them also check the field. Our own models (Triton) still run
 - Draft proofs (AI-assisted upload) can't be uploaded with `ready_for_llm_processing=false`
 - `ready_for_price_tag_validation` can't be set either: the community validation relies on the price tag extraction
 

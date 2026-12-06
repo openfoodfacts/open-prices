@@ -89,7 +89,8 @@ graph TD
 - Each proof ML model has its own `post_save` signal (on creation only), which checks the proof type (and draft status) before queuing its task. Each task opens the proof image itself (skipped if the file is missing or not a supported image type).
 - Receipt items are created from the receipt extraction once the proof is not a draft, and only once (`receipt_items_created_at` is then set in the prediction data, so that deleted items are not created again): at the end of the extraction, or when a draft proof is finalized, whichever comes last. Draft proofs have no location yet, which is needed to enrich the items (product codes from the existing prices of the location, organic-only shops).
 - Price tags created automatically (from a proof detection) and manually (by a user) go through the same `post_save` signal, which runs classification and extraction in parallel (one task per price tag).
-- The LLM models (receipt anonymization & extraction, price tag extraction) are skipped if the user opted out (`proof.ready_for_llm_processing` is `False`): the functions running them also check it. See [LLM opt-out](README.md#llm-opt-out).
+- When a price tag bounding box is updated (API), the extraction is run again (`update_price_tag_extraction`).
+- The LLM models (receipt anonymization & extraction, price tag extraction & re-extraction) are skipped if the user opted out (`proof.ready_for_llm_processing` is `False`): the functions running them also check it. See [LLM opt-out](README.md#llm-opt-out).
 
 ## Configuration
 
