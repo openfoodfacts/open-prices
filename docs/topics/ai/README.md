@@ -15,6 +15,14 @@ Documentation on the machine learning models and prediction pipelines used in Op
 
 All models run asynchronously (Django Q tasks) when a proof is created (or when a price tag is added manually). They can be disabled with `ENABLE_ML_PREDICTIONS` (proofs & price tags, disabled by default in local dev), and OCR with `ENABLE_OCR`. The `run_ml_models` command ignores these settings.
 
+## LLM opt-out
+
+Users can choose that their proofs are not processed by the LLMs (external providers): the `Proof.ready_for_llm_processing` field, set by the client on upload (default: `True`, can't be changed afterwards).
+
+- When `False`, the LLM models are skipped: receipt extraction, receipt anonymization & price tag extraction. The functions running them also check the field. Our own models (Triton) still run
+- Draft proofs (AI-assisted upload) can't be uploaded with `ready_for_llm_processing=false`
+- `ready_for_price_tag_validation` can't be set either: the community validation relies on the price tag extraction
+
 The code lives in `open_prices/proofs/ml/` (and [openfoodfacts-python](https://github.com/openfoodfacts/openfoodfacts-python))
 
 ## Providers
