@@ -433,7 +433,9 @@ def proof_post_create_run_ocr(sender, instance, created, **kwargs):
             )
 
 
-def proof_ml_enabled() -> bool:
+def ml_predictions_enabled() -> bool:
+    """The ML models (proofs & price tags) run automatically, unless disabled
+    (tests, ENABLE_ML_PREDICTIONS setting)."""
     return not settings.TESTING and settings.ENABLE_ML_PREDICTIONS
 
 
@@ -442,7 +444,7 @@ def proof_post_create_run_type_classification(sender, instance, created, **kwarg
     """
     Run the proof type classification model (all proofs)
     """
-    if proof_ml_enabled() and created:
+    if ml_predictions_enabled() and created:
         async_task(
             "open_prices.proofs.ml.classification.run_and_save_proof_type_prediction",
             image=None,
@@ -459,7 +461,7 @@ def proof_post_create_run_price_tag_detection(sender, instance, created, **kwarg
     (see price_tag_post_create_run_ml_models)
     """
     if (
-        proof_ml_enabled()
+        ml_predictions_enabled()
         and created
         and instance.type == proof_constants.TYPE_PRICE_TAG
     ):
@@ -480,7 +482,7 @@ def proof_post_create_run_receipt_anonymization(sender, instance, created, **kwa
     proof_post_save_delete_receipt_anonymization_prediction_non_draft_proof)
     """
     if (
-        proof_ml_enabled()
+        ml_predictions_enabled()
         and created
         and instance.type == proof_constants.TYPE_RECEIPT
         and instance.draft
@@ -498,7 +500,11 @@ def proof_post_create_run_receipt_extraction(sender, instance, created, **kwargs
     """
     Run the receipt extraction model (receipt proofs)
     """
-    if proof_ml_enabled() and created and instance.type == proof_constants.TYPE_RECEIPT:
+    if (
+        ml_predictions_enabled()
+        and created
+        and instance.type == proof_constants.TYPE_RECEIPT
+    ):
         async_task(
             "open_prices.proofs.ml.receipts.run_and_save_receipt_extraction_prediction",
             image=None,
@@ -878,7 +884,7 @@ def price_tag_post_create_run_ml_models(sender, instance, created, **kwargs):
     - for all price tags: created manually by a user,
     or automatically from a proof prediction (detection)
     """
-    if not settings.TESTING:
+    if ml_predictions_enabled():
         if created:
             async_task(
                 "open_prices.proofs.ml.price_tags.run_and_save_price_tag_classification_from_id",

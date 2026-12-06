@@ -56,7 +56,12 @@ from open_prices.prices import constants as price_constants
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.constants import TYPE_RECEIPT
 from open_prices.proofs.ml.price_tags import extract_from_price_tag
-from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
+from open_prices.proofs.models import (
+    PriceTag,
+    Proof,
+    ReceiptItem,
+    ml_predictions_enabled,
+)
 from open_prices.proofs.utils import (
     compute_file_md5,
     save_anonymized_receipt,
@@ -477,7 +482,7 @@ class PriceTagViewSet(
             # save
             price_tag = serializer.save(updated_by=self.request.user.user_id)
         if (
-            not settings.TESTING
+            ml_predictions_enabled()
             # Only run the extraction if the bounding box has changed
             and previous_bounding_box != price_tag.bounding_box
         ):

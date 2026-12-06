@@ -4,6 +4,7 @@ import tempfile
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -1758,6 +1759,27 @@ class PriceTagUpdateApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["bounding_box"], self.new_bounding_box)
+
+    def test_price_tag_set_new_bounding_box_runs_extraction(self):
+        for enable_ml_predictions, bounding_box, task_count in [
+            (True, [0.1, 0.1, 0.2, 0.2], 1),
+            (False, [0.1, 0.1, 0.3, 0.3], 0),
+        ]:
+            with self.subTest(enable_ml_predictions=enable_ml_predictions):
+                with (
+                    override_settings(
+                        TESTING=False, ENABLE_ML_PREDICTIONS=enable_ml_predictions
+                    ),
+                    patch("open_prices.api.proofs.views.async_task") as mock_task,
+                ):
+                    response = self.client.patch(
+                        self.url,
+                        data={"bounding_box": bounding_box},
+                        headers={"Authorization": f"Bearer {self.user_session.token}"},
+                        content_type="application/json",
+                    )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(mock_task.call_count, task_count)
 
     def test_price_tag_invalid_bounding_box(self):
         response = self.client.patch(
