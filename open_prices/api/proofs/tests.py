@@ -1838,6 +1838,23 @@ class PriceTagUpdateApiTest(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(mock_task.call_count, task_count)
 
+    @override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True)
+    def test_price_tag_set_new_bounding_box_not_ready_for_llm_processing(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+        )
+        with patch("open_prices.proofs.models.async_task"):
+            price_tag = PriceTagFactory(proof=proof)
+        with patch("open_prices.api.proofs.views.async_task") as mock_task:
+            response = self.client.patch(
+                reverse("api:price-tags-detail", args=[price_tag.id]),
+                data={"bounding_box": self.new_bounding_box},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 200)
+        mock_task.assert_not_called()
+
     def test_price_tag_invalid_bounding_box(self):
         response = self.client.patch(
             self.url,
