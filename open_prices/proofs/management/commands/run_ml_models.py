@@ -88,7 +88,8 @@ class Command(BaseCommand):
             self.stdout.write("Dry-run mode: use --apply to actually run the models.")
 
         if types_str:
-            types = types_str.split(",")
+            # remove duplicates (keep the order)
+            types = list(dict.fromkeys(types_str.split(",")))
         else:
             types = ALL_MODELS
 

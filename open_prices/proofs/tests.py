@@ -3119,6 +3119,26 @@ class RunMLModelsCommandTest(TestCase):
         mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
         mock_price_tag_extraction.assert_called_once_with(price_tag)
 
+    def test_llm_models_limit_with_duplicate_types(self):
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        # newest
+        ProofFactory(type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False)
+        with unittest.mock.patch(
+            f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+        ) as mock_receipt_extraction:
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_receipt_extraction,proof_receipt_extraction",
+                "--limit",
+                "1",
+                stdout=io.StringIO(),
+            )
+        mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
+
     def test_proof_jobs_limit_not_filled_by_classified_proofs_not_ready_for_llm_processing(
         self,
     ):
