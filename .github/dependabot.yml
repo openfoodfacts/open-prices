@@ -15,8 +15,8 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 30
-  - package-ecosystem: pip
-    directory: "/app"
+  - package-ecosystem: uv
+    directory: "/"
     schedule:
       interval: daily
     open-pull-requests-limit: 30
