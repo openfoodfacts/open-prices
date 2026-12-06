@@ -73,6 +73,7 @@ from open_prices.proofs.ml.receipts import (
     RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION,
     Receipt,
     create_receipt_items_from_proof_prediction,
+    create_receipt_items_if_missing,
     extract_from_receipt,
     get_product_codes_from_existing_prices,
     get_receipt_image_media_resolution,
@@ -2379,6 +2380,19 @@ class ReceiptItemsCreationDraftProofTest(TestCase):
         # saving the proof again doesn't create duplicates
         proof.save()
         self.assertEqual(proof.receipt_items.count(), 1)
+
+    def test_draft_proof_without_items(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        ProofPredictionFactory(
+            proof=proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            data={"items": []},
+        )
+        self.finalize(proof)
+        # only the prediction is read
+        with self.assertNumQueries(1):
+            self.assertEqual(create_receipt_items_if_missing(proof), [])
+        self.assertEqual(proof.receipt_items.count(), 0)
 
     def test_draft_proof_finalization_then_extraction(self):
         proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)

@@ -390,13 +390,15 @@ def create_receipt_items_if_missing(proof: Proof) -> list[ReceiptItem]:
     :param proof: the Proof instance
     :return: the list of ReceiptItem instances created
     """
-    if ReceiptItem.objects.filter(proof_id=proof.id).exists():
-        return []
+    # cheapest checks first: this runs on every save of a non-draft receipt
     proof_prediction = ProofPrediction.objects.filter(
         proof_id=proof.id,
         type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
     ).first()
-    if proof_prediction is None:
+    # no prediction yet, or nothing extracted (no items, or the model failed)
+    if proof_prediction is None or not proof_prediction.data.get("items"):
+        return []
+    if ReceiptItem.objects.filter(proof_id=proof.id).exists():
         return []
     # read the proof from DB: the instance can be outdated (async task started
     # before the proof was finalized)
