@@ -35,8 +35,7 @@ Use your Open Food Facts **user ID** (not your email address) and password. `POS
 base_url=https://prices.openfoodfacts.net/api/v1
 read -r -p 'Open Food Facts user ID: ' off_user
 read -rs -p 'Open Food Facts password: ' off_password
-printf '
-'
+printf '\n'
 token=$(
     printf '%s' "$off_password" |
         curl --fail-with-body --silent --show-error \
@@ -56,6 +55,8 @@ A proof is the source photo for one or more price records. For a receipt, use `R
 
 For a physical shop, supply its OpenStreetMap element ID and type (`NODE`, `WAY`, or `RELATION`). You can upload directly without calling the Locations API first. Open Prices resolves the OSM pair and creates the location if needed. For an existing online shop, use its Open Prices `location_id` instead and leave both OSM fields out. See [OpenStreetMap location data](../topics/openstreetmap-location-data.md).
 
+The Bash example below is for submitting prices yourself. For community validation, use the upload request described below without the example's proof-ID check.
+
 ```bash
 observation_date=2026-01-15
 currency=EUR
@@ -74,18 +75,25 @@ proof_id=$(
         "$base_url/proofs/upload" |
         jq -er --arg currency "$currency" --arg osm_type "$osm_type" \
             --argjson osm_id "$osm_id" '
-            if .currency == $currency and .location_osm_type == $osm_type
-                and .location_osm_id == $osm_id
-            then .id
-            else error("Uploaded proof has a different currency or shop: "
+            if .currency != $currency or .location_osm_type != $osm_type
+                or .location_osm_id != $osm_id
+            then error("Uploaded proof has a different currency or shop: "
                 + "ID \(.id), currency \(.currency), OSM \(.location_osm_type) \(.location_osm_id)")
+            elif .ready_for_price_tag_validation == true
+            then error("Proof \(.id) is queued for community validation")
+            else .id
             end'
 )
 ```
 
 Continue only once you have a verified proof ID. The example’s metadata check fails when the returned proof has a different currency or OSM location. An identical photo uploaded by the same owner with the same proof type, date, and OSM fields can return the existing proof with `detail: "duplicate"`. The duplicate check ignores currency and the internal `location_id`. For an online shop, compare the returned currency and `location_id` with your observation before using its ID. If they differ, check the existing proof against the photo before correcting it or selecting another proof.
 
-Enabled server jobs can extract text or detect price tags asynchronously. To make a shelf photo available in the price-tag validation workflow, send `ready_for_price_tag_validation=true` as an additional form field on a `PRICE_TAG` proof. The flag defaults to false and does not turn predictions into verified prices. A duplicate upload returns the existing flag. If you own that proof and want to enable validation, check the returned flag and update the proof directly with `PATCH /api/v1/proofs/{id}` when needed. See the [proof prediction flow](../topics/ai/proof-prediction-flow.md) for which jobs may run.
+For each shelf photo, choose one of these paths:
+
+- **Submit verified prices yourself.** Leave `ready_for_price_tag_validation` false (the default) and continue to step 3. A duplicate upload retains the existing flag. The example stops if it returns a proof already queued for community validation, where submitting the same prices yourself could create duplicates.
+- **Ask the community to validate the price tags.** Send the same upload form with `ready_for_price_tag_validation=true` on a `PRICE_TAG` proof and skip step 3. If a duplicate upload returns a proof you own with the flag still false, enable it with `PATCH /api/v1/proofs/{id}` only if you have not submitted the prices yourself. The flag puts tags into the validation workflow. The workflow still requires someone to verify the prices.
+
+See the [proof prediction flow](../topics/ai/proof-prediction-flow.md) for the asynchronous jobs that may extract text or detect price tags.
 
 ### 3. Add a price linked to that proof
 
