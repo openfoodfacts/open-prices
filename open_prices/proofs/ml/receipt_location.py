@@ -2,7 +2,7 @@
 Suggest locations for a receipt proof, using the store details extracted by
 the LLM (see receipts.py): store_name & store_address.
 
-v1: the candidates are the (OSM) locations already used by the user.
+v1: the candidates are the (OSM) locations of the user's previous receipts.
 Benchmark: https://github.com/openfoodfacts/open-prices/wiki/Benchmark-receipt-metadata-prediction#location
 """
 
@@ -17,6 +17,7 @@ from openfoodfacts.types import JSONType
 
 from open_prices.locations import constants as location_constants
 from open_prices.locations.models import Location
+from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.models import Proof
 
 LOCATION_SUGGESTION_LIMIT = 5
@@ -43,8 +44,10 @@ def get_user_location_counts(
     proof: Proof, before: datetime.datetime | None = None
 ) -> Counter:
     """
-    Return the (OSM) locations used by the proof owner in their other proofs,
-    with the number of proofs for each location.
+    Return the (OSM) locations of the proof owner's other receipts, with the
+    number of receipts for each location.
+    Only receipts: they show where the user shops (price tags can be taken in
+    many shops by contributors, shop imports are done by the shop owners).
 
     :param before: only use the proofs created before this datetime (used to
         benchmark the suggestions on past proofs)
@@ -52,7 +55,9 @@ def get_user_location_counts(
     if not proof.owner or proof.owner == settings.ANONYMOUS_USER_ID:
         return Counter()
     proofs = Proof.objects.filter(
-        owner=proof.owner, location__type=location_constants.TYPE_OSM
+        owner=proof.owner,
+        type=proof_constants.TYPE_RECEIPT,
+        location__type=location_constants.TYPE_OSM,
     ).exclude(id=proof.id)
     if before:
         proofs = proofs.filter(created__lt=before)

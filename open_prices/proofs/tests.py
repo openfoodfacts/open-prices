@@ -2325,7 +2325,7 @@ class ReceiptLocationSuggestionsTest(TestCase):
         )
         cls.location_lidl = LocationFactory(osm_name="Lidl", osm_brand="Lidl")
         cls.location_online = LocationFactory(type=location_constants.TYPE_ONLINE)
-        # user_1 history: carrefour market x1, carrefour city x1, monoprix x2, online x1
+        # user_1 receipts: carrefour market x1, carrefour city x1, monoprix x2, online x1
         for location in [
             cls.location_carrefour_market,
             cls.location_carrefour_city,
@@ -2335,10 +2335,17 @@ class ReceiptLocationSuggestionsTest(TestCase):
             cls.create_proof("user_1", location)
         ProofFactory(
             owner="user_1",
+            type=proof_constants.TYPE_RECEIPT,
             location_id=cls.location_online.id,
             location_osm_id=None,
             location_osm_type=None,
         )
+        # user_1 other proof types (ignored): lidl
+        for proof_type in [
+            proof_constants.TYPE_PRICE_TAG,
+            proof_constants.TYPE_SHOP_IMPORT,
+        ]:
+            cls.create_proof("user_1", cls.location_lidl, type=proof_type)
         # user_2 history: lidl
         cls.create_proof("user_2", cls.location_lidl)
         # the receipt (no location yet)
@@ -2352,7 +2359,7 @@ class ReceiptLocationSuggestionsTest(TestCase):
             owner=owner,
             location_osm_id=location.osm_id,
             location_osm_type=location.osm_type,
-            **kwargs,
+            **{"type": proof_constants.TYPE_RECEIPT, **kwargs},
         )
 
     def test_normalize(self):
@@ -2363,7 +2370,7 @@ class ReceiptLocationSuggestionsTest(TestCase):
 
     def test_get_user_location_counts(self):
         counts = get_user_location_counts(self.proof_receipt)
-        # other users & online locations are ignored
+        # other users, other proof types & online locations are ignored
         self.assertEqual(
             dict(counts),
             {
