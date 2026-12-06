@@ -168,6 +168,7 @@ class Proof(models.Model):
     ]
     CREATE_FIELDS = UPDATE_FIELDS + [
         "location_id",  # extra field (optional)
+        "ready_for_llm_processing",  # can only be set on create
     ]
     FIX_PRICE_FIELDS = ["location", "date", "currency"]
     DUPLICATE_LOCATION_FIELDS = [
@@ -224,6 +225,11 @@ class Proof(models.Model):
         null=True,
     )
 
+    ready_for_llm_processing = models.BooleanField(
+        default=True,
+        help_text="Whether the LLM models (receipt extraction & anonymization, "
+        "price tag extraction) can run on the proof image (user choice).",
+    )
     ready_for_price_tag_validation = models.BooleanField(default=False)
 
     owner_consumption = models.BooleanField(blank=True, null=True)
@@ -476,7 +482,7 @@ def proof_post_create_run_price_tag_detection(sender, instance, created, **kwarg
 @receiver(signals.post_save, sender=Proof)
 def proof_post_create_run_receipt_anonymization(sender, instance, created, **kwargs):
     """
-    Run the receipt anonymization model (draft receipt proofs only)
+    Run the receipt anonymization model (draft receipt proofs only) (LLM)
     The prediction contains PII data: it is deleted once the proof is not a
     draft anymore (see
     proof_post_save_delete_receipt_anonymization_prediction_non_draft_proof)
@@ -486,6 +492,7 @@ def proof_post_create_run_receipt_anonymization(sender, instance, created, **kwa
         and created
         and instance.type == proof_constants.TYPE_RECEIPT
         and instance.draft
+        and instance.ready_for_llm_processing
     ):
         async_task(
             "open_prices.proofs.ml.receipt_anonymization.run_and_save_receipt_anonymization_prediction",
@@ -498,12 +505,13 @@ def proof_post_create_run_receipt_anonymization(sender, instance, created, **kwa
 @receiver(signals.post_save, sender=Proof)
 def proof_post_create_run_receipt_extraction(sender, instance, created, **kwargs):
     """
-    Run the receipt extraction model (receipt proofs)
+    Run the receipt extraction model (receipt proofs) (LLM)
     """
     if (
         ml_predictions_enabled()
         and created
         and instance.type == proof_constants.TYPE_RECEIPT
+        and instance.ready_for_llm_processing
     ):
         async_task(
             "open_prices.proofs.ml.receipts.run_and_save_receipt_extraction_prediction",
@@ -880,7 +888,7 @@ def price_tag_post_save_generate_image(sender, instance, created, **kwargs):
 @receiver(signals.post_save, sender=PriceTag)
 def price_tag_post_create_run_ml_models(sender, instance, created, **kwargs):
     """
-    Run price tag ML models (classification & extraction)
+    Run price tag ML models (classification & extraction (LLM))
     - for all price tags: created manually by a user,
     or automatically from a proof prediction (detection)
     """
@@ -898,11 +906,13 @@ def price_tag_post_create_run_ml_models(sender, instance, created, **kwargs):
             # to extract on these image crops: either the price tag is too blurry or
             # the crop is not actually a price tag.
             # Now it is done in parallel.
-            async_task(
-                "open_prices.proofs.ml.price_tags.run_and_save_price_tag_extraction_from_id",
-                instance.id,
-                group=constants.TASK_GROUP_PRICE_TAG_ML,
-            )
+            # The extraction is an LLM: skipped if the user opted out
+            if instance.proof.ready_for_llm_processing:
+                async_task(
+                    "open_prices.proofs.ml.price_tags.run_and_save_price_tag_extraction_from_id",
+                    instance.id,
+                    group=constants.TASK_GROUP_PRICE_TAG_ML,
+                )
 
 
 @receiver(signals.post_delete, sender=PriceTag)

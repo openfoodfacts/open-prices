@@ -475,6 +475,10 @@ def run_and_save_receipt_extraction_prediction(
         logger.debug("Skipping proof %s, not of type RECEIPT", proof.id)
         return None
 
+    if not proof.ready_for_llm_processing:
+        logger.debug("Skipping proof %s, not ready for LLM processing", proof.id)
+        return None
+
     existing_predictions = ProofPrediction.objects.filter(
         proof=proof, type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
     )

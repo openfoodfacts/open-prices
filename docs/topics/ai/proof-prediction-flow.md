@@ -9,8 +9,8 @@ graph TD
     A["Proof.save()"] -->|"post_save signal"| B["proof_post_create_run_ocr<br/><b>ASYNC TASK via django-q</b>"]
     A -->|"post_save signal"| E["proof_post_create_run_type_classification<br/><b>ASYNC TASK via django-q</b>"]
     A -->|"post_save signal<br/>proof.type == TYPE_PRICE_TAG"| G["proof_post_create_run_price_tag_detection<br/><b>ASYNC TASK via django-q</b>"]
-    A -->|"post_save signal<br/>proof.type == TYPE_RECEIPT and proof.draft"| M["proof_post_create_run_receipt_anonymization<br/><b>ASYNC TASK via django-q</b>"]
-    A -->|"post_save signal<br/>proof.type == TYPE_RECEIPT"| J["proof_post_create_run_receipt_extraction<br/><b>ASYNC TASK via django-q</b>"]
+    A -->|"post_save signal<br/>proof.type == TYPE_RECEIPT and proof.draft<br/>and proof.ready_for_llm_processing"| M["proof_post_create_run_receipt_anonymization<br/><b>ASYNC TASK via django-q</b>"]
+    A -->|"post_save signal<br/>proof.type == TYPE_RECEIPT<br/>and proof.ready_for_llm_processing"| J["proof_post_create_run_receipt_extraction<br/><b>ASYNC TASK via django-q</b>"]
 
     B --> B1["fetch_and_save_ocr_data"]
 
@@ -42,7 +42,7 @@ graph TD
 
     K["PriceTag.save()<br/>(automatic or manual)"] -->|"post_save signal"| L["price_tag_post_create_run_ml_models<br/><b>ASYNC TASKS via django-q</b>"]
     L --> L1["run_and_save_price_tag_classification_from_id"]
-    L --> L2["run_and_save_price_tag_extraction_from_id"]
+    L -->|"proof.ready_for_llm_processing"| L2["run_and_save_price_tag_extraction_from_id"]
     L1 --> G5["run_and_save_price_tag_classification"]
     G5 --> G6["PriceTagPrediction.create<br/>type=PRICE_TAG_CLF"]
     L2 --> H["run_and_save_price_tag_extraction"]
@@ -89,6 +89,7 @@ graph TD
 - Each proof ML model has its own `post_save` signal (on creation only), which checks the proof type (and draft status) before queuing its task. Each task opens the proof image itself (skipped if the file is missing or not a supported image type).
 - Receipt items are created from the receipt extraction once the proof is not a draft, and only once (`receipt_items_created_at` is then set in the prediction data, so that deleted items are not created again): at the end of the extraction, or when a draft proof is finalized, whichever comes last. Draft proofs have no location yet, which is needed to enrich the items (product codes from the existing prices of the location, organic-only shops).
 - Price tags created automatically (from a proof detection) and manually (by a user) go through the same `post_save` signal, which runs classification and extraction in parallel (one task per price tag).
+- The LLM models (receipt anonymization & extraction, price tag extraction) are skipped if the user opted out (`proof.ready_for_llm_processing` is `False`): the functions running them also check it. See [LLM opt-out](README.md#llm-opt-out).
 
 ## Configuration
 
