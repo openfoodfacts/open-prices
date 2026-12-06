@@ -15,7 +15,7 @@ dependencies = [
   "django-extensions==4.1",
   "django-filter==25.2",
   "django-q2==1.10.0",
-  "django-simple-history==3.11.0",
+  "django-simple-history==3.13.0",
   "django-solo==2.5.1",
   "djangorestframework==3.18.2",
   "drf-spectacular==0.29.0",
