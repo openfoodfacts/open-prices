@@ -433,6 +433,19 @@ class ProofModelSaveTest(TestCase):
             ready_for_price_tag_validation=True,
             type=proof_constants.TYPE_PRICE_TAG,
         )
+        # ready_for_price_tag_validation & ready_for_llm_processing
+        self.assertRaises(
+            ValidationError,
+            ProofFactory,
+            ready_for_price_tag_validation=True,
+            ready_for_llm_processing=False,
+            type=proof_constants.TYPE_PRICE_TAG,
+        )
+        ProofFactory(
+            ready_for_price_tag_validation=False,
+            ready_for_llm_processing=False,
+            type=proof_constants.TYPE_PRICE_TAG,
+        )
 
     def test_proof_receipt_fields(self):
         # receipt_price_count

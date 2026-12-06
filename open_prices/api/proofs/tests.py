@@ -634,6 +634,20 @@ class ProofUploadApiTest(TestCase):
         self.assertFalse(
             Proof.objects.get(id=response.data["id"]).ready_for_llm_processing
         )
+        # cannot be ready for the price tag validation (relies on the extraction)
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": create_fake_image(color="yellow"),
+                "type": proof_constants.TYPE_PRICE_TAG,
+                "ready_for_llm_processing": False,
+                "ready_for_price_tag_validation": True,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("ready_for_price_tag_validation", response.data)
 
 
 class ProofUpdateApiTest(TestCase):
