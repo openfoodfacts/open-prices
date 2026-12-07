@@ -10,7 +10,7 @@ In this page you can find all the information you need to set up a local develop
 
 ## Tech stack
 
-* Python 3.11
+* Python 3.12
 * [Django](https://www.djangoproject.com/) framework
 * PostgreSQL database
 

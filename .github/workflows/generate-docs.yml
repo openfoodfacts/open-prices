@@ -22,7 +22,7 @@
         runs-on: ubuntu-slim
         strategy:
           matrix:
-            python-version: [3.11]
+            python-version: [3.12]
         steps:
           - name: Check out the repo
             uses: actions/checkout@v7.0.1
