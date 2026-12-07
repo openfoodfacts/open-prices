@@ -74,8 +74,11 @@ def base_upload(request: Request, draft: bool = False) -> Response:
         )
     if file.content_type and file.content_type.startswith("image"):
         try:
-            PIL.Image.open(file)
-        except OSError:
+            # open() only reads the header: load() decodes the image
+            # (to also detect images truncated in their body)
+            with PIL.Image.open(file) as img:
+                img.load()
+        except (OSError, PIL.Image.DecompressionBombError):
             return Response(
                 {
                     "file": [

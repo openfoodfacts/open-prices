@@ -518,9 +518,24 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.data["location"]["id"], location_online.id)
 
     def test_proof_create_with_invalid_image(self):
-        for name, file_content in [
-            ("not an image", b"not an image"),
-            ("truncated image", create_fake_image().read()[:20]),
+        # JPEG truncated in its body (valid header): only detected when decoding
+        jpeg_fp = BytesIO()
+        Image.effect_noise((200, 200), 50).convert("RGB").save(jpeg_fp, format="JPEG")
+        jpeg_content = jpeg_fp.getvalue()
+        for name, file_name, file_content, content_type in [
+            ("not an image", "proof.webp", b"not an image", "image/webp"),
+            (
+                "truncated image",
+                "proof.webp",
+                create_fake_image().read()[:20],
+                "image/webp",
+            ),
+            (
+                "half-truncated JPEG",
+                "proof.jpg",
+                jpeg_content[: len(jpeg_content) // 2],
+                "image/jpeg",
+            ),
         ]:
             with self.subTest(name):
                 response = self.client.post(
@@ -528,7 +543,7 @@ class ProofUploadApiTest(TestCase):
                     {
                         **self.data,
                         "file": SimpleUploadedFile(
-                            "proof.webp", file_content, content_type="image/webp"
+                            file_name, file_content, content_type=content_type
                         ),
                     },
                 )
@@ -548,7 +563,7 @@ class ProofUploadApiTest(TestCase):
             },
         )
         self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.data["image_thumb_path"] is not None)
+        self.assertIsNotNone(response.data["image_thumb_path"])
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [
