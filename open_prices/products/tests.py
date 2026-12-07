@@ -1,6 +1,6 @@
 import datetime
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -459,16 +459,24 @@ class FetchAndSaveDataFromOpenFoodFactsTest(TestCase):
 
 class UpdateListenerTest(TestCase):
     def setUp(self):
+        self.mock_redis = MagicMock()
         self.listener = UpdateListener(
-            redis_client=None,
-            redis_latest_id_key="test",
+            redis_client=self.mock_redis,
+            redis_latest_id_key="test:latest_id",
             product_updates_stream_name="product_updates",
+            redis_bulk_latest_id_key="test:bulk:latest_id",
+            product_updates_bulk_stream_name="product_updates:bulk",
+            batch_size=2,
+            bulk_batch_size=2,
+            block_ms=100,
         )
 
-    def build_event(self, action: str) -> ProductUpdateEvent:
+    def build_event(
+        self, action: str, stream: str = "product_updates"
+    ) -> ProductUpdateEvent:
         return ProductUpdateEvent(
             id="1700000000000-0",
-            stream="product_updates",
+            stream=stream,
             # old event: no 2s wait before processing
             timestamp=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
             code="0123456789100",
@@ -479,25 +487,210 @@ class UpdateListenerTest(TestCase):
             product_type="beauty",
         )
 
+    def _raw_item(self, code: str, action: str = "updated") -> dict[str, str]:
+        return {
+            "code": code,
+            "flavor": "off",
+            "user_id": "test",
+            "action": action,
+            "comment": "",
+            "product_type": "food",
+        }
+
     @patch(f"{UPDATE_LISTENER_MODULE}.process_delete")
     @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
     def test_process_redis_update(self, mock_process_update, mock_process_delete):
-        for action in ["created", "updated"]:
-            with self.subTest(action=action):
+        for stream in ["product_updates", "product_updates:bulk"]:
+            for action in ["created", "updated"]:
+                with self.subTest(stream=stream, action=action):
+                    mock_process_update.reset_mock()
+                    self.listener.process_redis_update(self.build_event(action, stream))
+                    mock_process_update.assert_called_once_with(
+                        "0123456789100", Flavor.obf
+                    )
+                    mock_process_delete.assert_not_called()
+            with self.subTest(stream=stream, action="deleted"):
                 mock_process_update.reset_mock()
-                self.listener.process_redis_update(self.build_event(action))
-                mock_process_update.assert_called_once_with("0123456789100", Flavor.obf)
+                self.listener.process_redis_update(self.build_event("deleted", stream))
+                mock_process_delete.assert_called_once_with("0123456789100", Flavor.obf)
+                mock_process_update.assert_not_called()
+            with self.subTest(stream=stream, action="archived"):
+                mock_process_delete.reset_mock()
+                self.listener.process_redis_update(self.build_event("archived", stream))
+                mock_process_update.assert_not_called()
                 mock_process_delete.assert_not_called()
-        with self.subTest(action="deleted"):
-            mock_process_update.reset_mock()
-            self.listener.process_redis_update(self.build_event("deleted"))
-            mock_process_delete.assert_called_once_with("0123456789100", Flavor.obf)
-            mock_process_update.assert_not_called()
-        with self.subTest(action="archived"):
-            mock_process_delete.reset_mock()
-            self.listener.process_redis_update(self.build_event("archived"))
-            mock_process_update.assert_not_called()
-            mock_process_delete.assert_not_called()
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_prioritizes_product_updates_before_bulk(self, mock_process_update):
+        latest_ids = {
+            "product_updates": "1700000000000-0",
+            "product_updates:bulk": "1700000000000-0",
+        }
+        # Batch 1: primary has events -> bulk is not read
+        # Batch 2: primary empty -> bulk is read and processed
+        self.mock_redis.xread.side_effect = [
+            [
+                (
+                    "product_updates",
+                    [
+                        ("1700000000001-0", self._raw_item("1111111111111")),
+                        ("1700000000002-0", self._raw_item("2222222222222")),
+                    ],
+                )
+            ],
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [("1700000000010-0", self._raw_item("9999999999999"))],
+                )
+            ],
+        ]
+
+        self.listener._process_next_batch(latest_ids)
+        self.listener._process_next_batch(latest_ids)
+
+        self.assertEqual(
+            mock_process_update.call_args_list,
+            [
+                call("1111111111111", Flavor.off),
+                call("2222222222222", Flavor.off),
+                call("9999999999999", Flavor.off),
+            ],
+        )
+        self.assertEqual(latest_ids["product_updates"], "1700000000002-0")
+        self.assertEqual(latest_ids["product_updates:bulk"], "1700000000010-0")
+        self.mock_redis.set.assert_has_calls(
+            [
+                call("test:latest_id", "1700000000001-0"),
+                call("test:latest_id", "1700000000002-0"),
+                call("test:bulk:latest_id", "1700000000010-0"),
+            ]
+        )
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_blocks_when_empty_and_prefers_primary_on_wakeup(self, mock_process_update):
+        latest_ids = {
+            "product_updates": "1700000000000-0",
+            "product_updates:bulk": "1700000000000-0",
+        }
+        # Non-blocking primary & bulk empty -> blocking xread returns both streams;
+        # only primary should be processed first without advancing bulk cursor.
+        self.mock_redis.xread.side_effect = [
+            [],
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [("1700000000020-0", self._raw_item("8888888888888"))],
+                ),
+                (
+                    "product_updates",
+                    [("1700000000015-0", self._raw_item("3333333333333"))],
+                ),
+            ],
+        ]
+
+        self.listener._process_next_batch(latest_ids)
+
+        mock_process_update.assert_called_once_with("3333333333333", Flavor.off)
+        self.assertEqual(latest_ids["product_updates"], "1700000000015-0")
+        self.assertEqual(latest_ids["product_updates:bulk"], "1700000000000-0")
+        self.mock_redis.set.assert_called_once_with("test:latest_id", "1700000000015-0")
+        self.assertEqual(
+            self.mock_redis.xread.call_args_list[-1],
+            call(
+                streams={
+                    "product_updates": "1700000000000-0",
+                    "product_updates:bulk": "1700000000000-0",
+                },
+                block=100,
+                count=2,
+            ),
+        )
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.UpdateListener.run")
+    @patch(f"{UPDATE_LISTENER_MODULE}.get_redis_client")
+    def test_command_passes_bulk_settings(self, mock_get_redis, mock_run):
+        from open_prices.products.management.commands.run_update_listener import Command
+
+        with patch.object(settings, "ENABLE_REDIS_UPDATES", True):
+            with patch.object(
+                settings, "REDIS_PRODUCT_UPDATES_BULK_STREAM_NAME", "custom:bulk"
+            ):
+                with patch.object(
+                    settings, "REDIS_BULK_LATEST_ID_KEY", "custom:bulk:latest_id"
+                ):
+                    with patch(
+                        f"{UPDATE_LISTENER_MODULE}.UpdateListener", wraps=UpdateListener
+                    ) as mock_cls:
+                        Command().handle()
+
+        mock_get_redis.assert_called_once()
+        mock_cls.assert_called_once_with(
+            redis_client=mock_get_redis.return_value,
+            redis_latest_id_key=settings.REDIS_LATEST_ID_KEY,
+            product_updates_stream_name=settings.REDIS_PRODUCT_UPDATES_STREAM_NAME,
+            redis_bulk_latest_id_key="custom:bulk:latest_id",
+            product_updates_bulk_stream_name="custom:bulk",
+        )
+        mock_run.assert_called_once()
+
+    def test_get_latest_id_handles_valid_bytes_missing_and_non_numeric(self):
+        self.mock_redis.get.side_effect = [
+            "1700000000000-0",
+            b"1700000000001-2",
+            None,
+            "$",
+        ]
+        self.assertEqual(
+            self.listener._get_latest_id("k1"),
+            "1700000000000-0",
+        )
+        self.assertEqual(
+            self.listener._get_latest_id("k2"),
+            "1700000000001-2",
+        )
+        self.assertEqual(self.listener._get_latest_id("k3"), "$")
+        self.assertEqual(self.listener._get_latest_id("k4"), "$")
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_bulk_processed_on_wakeup_and_continues_on_error(self, mock_process_update):
+        latest_ids = {
+            "product_updates": "1700000000000-0",
+            "product_updates:bulk": "1700000000000-0",
+        }
+        mock_process_update.side_effect = [RuntimeError("boom"), None]
+        self.mock_redis.xread.side_effect = [
+            [],
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [
+                        ("1700000000020-0", self._raw_item("7777777777777")),
+                        ("1700000000021-0", self._raw_item("6666666666666")),
+                    ],
+                )
+            ],
+        ]
+
+        self.listener._process_next_batch(latest_ids)
+
+        self.assertEqual(
+            mock_process_update.call_args_list,
+            [
+                call("7777777777777", Flavor.off),
+                call("6666666666666", Flavor.off),
+            ],
+        )
+        self.assertEqual(latest_ids["product_updates:bulk"], "1700000000021-0")
+        self.mock_redis.set.assert_has_calls(
+            [
+                call("test:bulk:latest_id", "1700000000020-0"),
+                call("test:bulk:latest_id", "1700000000021-0"),
+            ]
+        )
 
 
 class GetProductTest(TestCase):

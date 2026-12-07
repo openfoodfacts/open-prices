@@ -377,7 +377,14 @@ REDIS_PORT = os.getenv("REDIS_PORT", 6379)
 REDIS_PRODUCT_UPDATES_STREAM_NAME = os.getenv(
     "REDIS_PRODUCT_UPDATES_STREAM_NAME", "product_updates"
 )
+REDIS_PRODUCT_UPDATES_BULK_STREAM_NAME = os.getenv(
+    "REDIS_PRODUCT_UPDATES_BULK_STREAM_NAME",
+    f"{REDIS_PRODUCT_UPDATES_STREAM_NAME}:bulk",
+)
 REDIS_LATEST_ID_KEY = os.getenv(
     "REDIS_LATEST_ID_KEY", "open-prices:product_updates:latest_id"
+)
+REDIS_BULK_LATEST_ID_KEY = os.getenv(
+    "REDIS_BULK_LATEST_ID_KEY", "open-prices:product_updates:bulk:latest_id"
 )
 ENABLE_REDIS_UPDATES = os.getenv("ENABLE_REDIS_UPDATES") == "True"
