@@ -187,6 +187,15 @@ STATIC_URL = "/static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 
+# Forms
+# https://docs.djangoproject.com/en/5.2/ref/settings/#forms-urlfield-assume-https
+# ------------------------------------------------------------------------------
+
+# Transitional setting: opt into Django 6.0's default (https) for URLField inputs without a scheme  # noqa
+# TODO: remove when upgrading to Django 6 (the setting is deprecated, see #1652)
+FORMS_URLFIELD_ASSUME_HTTPS = True
+
+
 # Security
 # ------------------------------------------------------------------------------
 
