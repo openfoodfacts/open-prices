@@ -198,6 +198,10 @@ CORS_ALLOW_HEADERS = (
     *default_headers,
     "x-user-agent",
 )
+# Max request body size, excluding file uploads (JSON & form data).
+# Raised from Django's 2.5 MB default for the base64 images of /products/.../off-upload-image
+# https://docs.djangoproject.com/en/5.2/ref/settings/#data-upload-max-memory-size
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 # Pillow
@@ -381,7 +385,3 @@ REDIS_LATEST_ID_KEY = os.getenv(
     "REDIS_LATEST_ID_KEY", "open-prices:product_updates:latest_id"
 )
 ENABLE_REDIS_UPDATES = os.getenv("ENABLE_REDIS_UPDATES") == "True"
-
-DATA_UPLOAD_MAX_MEMORY_SIZE = int(
-    os.getenv("DATA_UPLOAD_MAX_MEMORY_SIZE", str(10 * 1024 * 1024))
-)  # 10 MB default for base64 image uploads
