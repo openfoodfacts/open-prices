@@ -51,7 +51,7 @@ class UpdateListener(BaseUpdateListener):
         self.bulk_batch_size = bulk_batch_size
         self.block_ms = block_ms
 
-    def _get_latest_id(self, latest_id_key: str) -> str:
+    def _get_latest_id(self, latest_id_key: str, stream_name: str) -> str:
         latest_id = self.redis_client.get(latest_id_key)
         if latest_id:
             latest_id_str = (
@@ -70,8 +70,25 @@ class UpdateListener(BaseUpdateListener):
                     "Latest ID processed for %s: %s", latest_id_key, latest_id_str
                 )
             return latest_id_str
-        logger.info("No latest ID found for %s", latest_id_key)
-        return "$"
+
+        # Capture a concrete stream tail ID once at startup instead of "$",
+        # so deferred reads (e.g., bulk entries postponed by primary traffic)
+        # never re-resolve "$" and skip newly arrived messages.
+        tail = cast(
+            StreamBatch | None, self.redis_client.xrevrange(stream_name, count=1)
+        )
+        if tail:
+            tail_id = tail[0][0]
+            start_id = tail_id.decode() if isinstance(tail_id, bytes) else str(tail_id)
+        else:
+            start_id = "0-0"
+        logger.info(
+            "No latest ID found for %s, starting %s at %s",
+            latest_id_key,
+            stream_name,
+            start_id,
+        )
+        return start_id
 
     def _parse_product_update_event(
         self, stream_name: str, timestamp_id: str, item: dict[str, Any]
@@ -165,9 +182,11 @@ class UpdateListener(BaseUpdateListener):
 
         for stream_name, batch in response:
             if stream_name == bulk_stream:
-                latest_ids[bulk_stream] = self._process_stream_batch(
-                    bulk_stream, batch, self.redis_bulk_latest_id_key
-                )
+                batch_prefix = batch[: self.bulk_batch_size]
+                if batch_prefix:
+                    latest_ids[bulk_stream] = self._process_stream_batch(
+                        bulk_stream, batch_prefix, self.redis_bulk_latest_id_key
+                    )
                 return
 
     def run(self) -> None:
@@ -179,12 +198,13 @@ class UpdateListener(BaseUpdateListener):
 
         latest_ids = {
             self.product_updates_stream_name: self._get_latest_id(
-                self.redis_latest_id_key
+                self.redis_latest_id_key, self.product_updates_stream_name
             ),
         }
         if self.product_updates_bulk_stream_name:
             latest_ids[self.product_updates_bulk_stream_name] = self._get_latest_id(
-                self.redis_bulk_latest_id_key
+                self.redis_bulk_latest_id_key,
+                self.product_updates_bulk_stream_name,
             )
 
         while True:

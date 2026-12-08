@@ -641,18 +641,127 @@ class UpdateListenerTest(TestCase):
             "1700000000000-0",
             b"1700000000001-2",
             None,
+            None,
             "$",
         ]
+        self.mock_redis.xrevrange.side_effect = [
+            [("1700000000099-0", {"code": "000"})],
+            [],
+        ]
         self.assertEqual(
-            self.listener._get_latest_id("k1"),
+            self.listener._get_latest_id("k1", "product_updates"),
             "1700000000000-0",
         )
         self.assertEqual(
-            self.listener._get_latest_id("k2"),
+            self.listener._get_latest_id("k2", "product_updates"),
             "1700000000001-2",
         )
-        self.assertEqual(self.listener._get_latest_id("k3"), "$")
-        self.assertEqual(self.listener._get_latest_id("k4"), "$")
+        self.assertEqual(
+            self.listener._get_latest_id("k3", "product_updates:bulk"),
+            "1700000000099-0",
+        )
+        self.assertEqual(
+            self.listener._get_latest_id("k4", "product_updates:bulk"),
+            "0-0",
+        )
+        self.assertEqual(self.listener._get_latest_id("k5", "product_updates"), "$")
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_deferred_bulk_after_primary_wakeup_uses_pinned_startup_cursor(
+        self, mock_process_update
+    ):
+        self.mock_redis.get.side_effect = [None, None]
+        self.mock_redis.xrevrange.side_effect = [
+            [("1700000000001-0", {"code": "001"})],
+            [("1700000000005-0", {"code": "005"})],
+        ]
+        latest_ids = {
+            "product_updates": self.listener._get_latest_id(
+                "test:latest_id", "product_updates"
+            ),
+            "product_updates:bulk": self.listener._get_latest_id(
+                "test:bulk:latest_id", "product_updates:bulk"
+            ),
+        }
+        self.mock_redis.xread.side_effect = [
+            [],
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [("1700000000006-0", self._raw_item("8888888888888"))],
+                ),
+                (
+                    "product_updates",
+                    [("1700000000002-0", self._raw_item("3333333333333"))],
+                ),
+            ],
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [("1700000000006-0", self._raw_item("8888888888888"))],
+                )
+            ],
+        ]
+
+        # Batch 1: wakeup returns both; primary runs and bulk cursor stays pinned.
+        self.listener._process_next_batch(latest_ids)
+        # Batch 2: primary drained; bulk read uses pinned startup cursor, not "$".
+        self.listener._process_next_batch(latest_ids)
+
+        self.assertEqual(
+            mock_process_update.call_args_list,
+            [
+                call("3333333333333", Flavor.off),
+                call("8888888888888", Flavor.off),
+            ],
+        )
+        self.assertEqual(
+            self.mock_redis.xread.call_args_list[4],
+            call(streams={"product_updates:bulk": "1700000000005-0"}, count=2),
+        )
+        self.assertEqual(latest_ids["product_updates:bulk"], "1700000000006-0")
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_blocking_wakeup_caps_bulk_batch_to_bulk_batch_size(
+        self, mock_process_update
+    ):
+        listener = UpdateListener(
+            redis_client=self.mock_redis,
+            redis_latest_id_key="test:latest_id",
+            product_updates_stream_name="product_updates",
+            redis_bulk_latest_id_key="test:bulk:latest_id",
+            product_updates_bulk_stream_name="product_updates:bulk",
+            batch_size=5,
+            bulk_batch_size=1,
+            block_ms=100,
+        )
+        latest_ids = {
+            "product_updates": "1700000000000-0",
+            "product_updates:bulk": "1700000000000-0",
+        }
+        self.mock_redis.xread.side_effect = [
+            [],
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [
+                        ("1700000000010-0", self._raw_item("1111111111111")),
+                        ("1700000000011-0", self._raw_item("2222222222222")),
+                    ],
+                )
+            ],
+        ]
+
+        listener._process_next_batch(latest_ids)
+
+        mock_process_update.assert_called_once_with("1111111111111", Flavor.off)
+        self.assertEqual(latest_ids["product_updates:bulk"], "1700000000010-0")
+        self.mock_redis.set.assert_called_once_with(
+            "test:bulk:latest_id", "1700000000010-0"
+        )
 
     @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
     def test_bulk_processed_on_wakeup_and_continues_on_error(self, mock_process_update):
