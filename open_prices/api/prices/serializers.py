@@ -61,9 +61,15 @@ class PriceUpdateSerializer(serializers.ModelSerializer):
 
 class PriceStatsPeriodSerializer(serializers.Serializer):
     price__count = serializers.IntegerField()
-    price__min = serializers.DecimalField(max_digits=10, decimal_places=2)
-    price__max = serializers.DecimalField(max_digits=10, decimal_places=2)
-    price__avg = serializers.DecimalField(max_digits=10, decimal_places=2)
+    price__min = serializers.DecimalField(
+        max_digits=10, decimal_places=2, allow_null=True
+    )
+    price__max = serializers.DecimalField(
+        max_digits=10, decimal_places=2, allow_null=True
+    )
+    price__avg = serializers.DecimalField(
+        max_digits=10, decimal_places=2, allow_null=True
+    )
     proof__count = serializers.IntegerField()
 
 
