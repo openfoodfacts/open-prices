@@ -11,7 +11,7 @@ Welcome to the `open-prices` backend repository! As an AI coding assistant, plea
 
 ## 2. Tech Stack & Architecture
 
-- **Language**: Python 3.11+
+- **Language**: Python 3.12+
 - **Framework**: Django 5.2 + Django REST Framework (DRF)
 - **Database**: PostgreSQL (via `psycopg2`)
 - **Package Manager**: [uv](https://github.com/astral-sh/uv)
