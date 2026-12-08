@@ -207,6 +207,10 @@ CORS_ALLOW_HEADERS = (
     *default_headers,
     "x-user-agent",
 )
+# Max request body size, excluding file uploads (JSON & form data).
+# Raised from Django's 2.5 MB default for the base64 images of /products/.../off-upload-image
+# https://docs.djangoproject.com/en/5.2/ref/settings/#data-upload-max-memory-size
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 # Pillow
