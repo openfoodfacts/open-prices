@@ -9,6 +9,7 @@ from drf_spectacular.plumbing import build_bearer_security_scheme_object
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
 
+from open_prices.users.models import Session
 from open_prices.users.utils import get_session
 
 
@@ -38,20 +39,15 @@ def has_token_from_cookie_or_header(request: Request) -> bool:
 
 
 def get_request_session(request: Request):
+    # If a session cookie is present, use that instead of the header
+    token = get_token_from_cookie(request) or get_token_from_header(request)
+    if not token:
+        return None
+
     try:
-        # If a session cookie is present, use that instead of the header
-        token_from_cookie = get_token_from_cookie(request)
-        if token_from_cookie:
-            return get_session(token=token_from_cookie)
-
-        token_from_header = get_token_from_header(request)
-        if token_from_header:
-            return get_session(token=token_from_header)
-
-    except:  # noqa
-        pass
-
-    return None
+        return get_session(token=token)
+    except Session.DoesNotExist:
+        return None
 
 
 def decode_keycloak_token(access_token: str) -> dict | None:

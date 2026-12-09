@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import DatabaseError, OperationalError
 from django.test import TestCase
 from django.urls import reverse
 from freezegun import freeze_time
@@ -12,6 +13,8 @@ from rest_framework.test import APIRequestFactory
 
 from open_prices.common import openfoodfacts as common_openfoodfacts
 from open_prices.common.authentication import (
+    CustomAuthentication,
+    get_request_session,
     get_token_from_cookie,
     get_token_from_header,
     has_token_from_cookie_or_header,
@@ -106,6 +109,91 @@ class AuthenticationTest(TestCase):
             self.url, headers={"Authorization": "Bearer Test"}
         )
         self.assertTrue(has_token_from_cookie_or_header(request))
+
+    def test_get_request_session(self):
+        other_session = SessionFactory()
+
+        # no token
+        request = APIRequestFactory().get(self.url)
+        self.assertIsNone(get_request_session(request))
+
+        # valid token in cookie
+        request = APIRequestFactory().get(self.url)
+        request.COOKIES[settings.SESSION_COOKIE_NAME] = self.user_session.token
+        self.assertEqual(get_request_session(request), self.user_session)
+
+        # cookie takes precedence over header
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": f"Bearer {other_session.token}"}
+        )
+        request.COOKIES[settings.SESSION_COOKIE_NAME] = self.user_session.token
+        self.assertEqual(get_request_session(request), self.user_session)
+
+        # invalid cookie does not fall back to header
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": f"Bearer {other_session.token}"}
+        )
+        request.COOKIES[settings.SESSION_COOKIE_NAME] = "invalid-token"
+        self.assertIsNone(get_request_session(request))
+
+        # valid token in header
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": f"Bearer {self.user_session.token}"}
+        )
+        self.assertEqual(get_request_session(request), self.user_session)
+
+        # nonexistent token in cookie or header returns None
+        request = APIRequestFactory().get(self.url)
+        request.COOKIES[settings.SESSION_COOKIE_NAME] = "nonexistent-token"
+        self.assertIsNone(get_request_session(request))
+
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": "Bearer nonexistent-token"}
+        )
+        self.assertIsNone(get_request_session(request))
+
+    def test_get_request_session_propagates_errors(self):
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": f"Bearer {self.user_session.token}"}
+        )
+        for exc in [
+            OperationalError("database unavailable"),
+            DatabaseError("db error"),
+            RuntimeError("signal crash"),
+            KeyboardInterrupt(),
+        ]:
+            with self.subTest(exc=type(exc).__name__):
+                with patch(
+                    "open_prices.users.utils.Session.objects.get", side_effect=exc
+                ):
+                    with self.assertRaises(type(exc)):
+                        get_request_session(request)
+
+    def test_custom_authentication(self):
+        auth = CustomAuthentication()
+
+        # valid token
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": f"Bearer {self.user_session.token}"}
+        )
+        self.assertEqual(auth.authenticate(request), (self.user_session.user, None))
+
+        # invalid token returns None
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": "Bearer invalid-token"}
+        )
+        self.assertIsNone(auth.authenticate(request))
+
+        # database error propagates instead of falling back to anonymous
+        request = APIRequestFactory().get(
+            self.url, headers={"Authorization": f"Bearer {self.user_session.token}"}
+        )
+        with patch(
+            "open_prices.users.utils.Session.objects.get",
+            side_effect=OperationalError("database unavailable"),
+        ):
+            with self.assertRaises(OperationalError):
+                auth.authenticate(request)
 
 
 class OpenFoodFactsTest(TestCase):
