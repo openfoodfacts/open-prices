@@ -199,8 +199,33 @@ FORMS_URLFIELD_ASSUME_HTTPS = True
 # Security
 # ------------------------------------------------------------------------------
 
-CORS_ALLOW_ALL_ORIGINS = True
-CORS_ALLOW_CREDENTIALS = True
+
+def get_cors_settings(debug: bool) -> tuple[bool, list[str], bool]:
+    """Return (allow_all_origins, allowed_origins, allow_credentials).
+
+    Wildcard origins are restricted to DEBUG mode and are never combined with
+    credentials so untrusted origins cannot make credentialed requests.
+    """
+    allow_all_origins = debug and os.getenv("CORS_ALLOW_ALL_ORIGINS") == "True"
+    default_origins = (
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
+        if debug
+        else ""
+    )
+    allowed_origins = [
+        origin.strip()
+        for origin in os.getenv("CORS_ALLOWED_ORIGINS", default_origins).split(",")
+        if origin.strip()
+    ]
+    allow_credentials = (
+        not allow_all_origins and os.getenv("CORS_ALLOW_CREDENTIALS", "True") == "True"
+    )
+    return allow_all_origins, allowed_origins, allow_credentials
+
+
+CORS_ALLOW_ALL_ORIGINS, CORS_ALLOWED_ORIGINS, CORS_ALLOW_CREDENTIALS = (
+    get_cors_settings(DEBUG)
+)
 # allow web clients to identify themselves with the X-User-Agent header
 # (same as the Open Food Facts API)
 CORS_ALLOW_HEADERS = (

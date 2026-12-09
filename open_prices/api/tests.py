@@ -1,10 +1,14 @@
 import base64
+import os
+from unittest.mock import patch
 
+from django.conf import settings
 from django.db.models.signals import post_save
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from factory.django import mute_signals
 
+from config.settings import get_cors_settings
 from open_prices.prices.factories import PriceFactory
 from open_prices.users.factories import SessionFactory
 
@@ -132,3 +136,134 @@ class PaginationTest(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 400)  # invalid page number
         self.assertIn("Invalid page", response.json()["detail"])
+
+
+class CorsTest(SimpleTestCase):
+    def test_settings_disallow_wildcard_with_credentials(self):
+        self.assertFalse(
+            settings.CORS_ALLOW_ALL_ORIGINS and settings.CORS_ALLOW_CREDENTIALS
+        )
+        if not settings.DEBUG:
+            self.assertFalse(settings.CORS_ALLOW_ALL_ORIGINS)
+
+    def test_get_cors_settings_production_guards(self):
+        # Empty env in production fails closed: no wildcard origins
+        with patch.dict(os.environ, {}, clear=True):
+            allow_all, allowed, allow_creds = get_cors_settings(debug=False)
+            self.assertFalse(allow_all)
+            self.assertEqual(allowed, [])
+            self.assertTrue(allow_creds)
+
+        # CORS_ALLOW_ALL_ORIGINS=True is ignored outside DEBUG mode
+        with patch.dict(
+            os.environ,
+            {"CORS_ALLOW_ALL_ORIGINS": "True", "CORS_ALLOW_CREDENTIALS": "True"},
+            clear=True,
+        ):
+            allow_all, allowed, allow_creds = get_cors_settings(debug=False)
+            self.assertFalse(allow_all)
+            self.assertEqual(allowed, [])
+            self.assertTrue(allow_creds)
+
+        # Explicit allowlist strips whitespace and skips empty items
+        with patch.dict(
+            os.environ,
+            {
+                "CORS_ALLOWED_ORIGINS": (
+                    "https://prices.openfoodfacts.org, "
+                    "https://openfoodfacts-explorer.vercel.app, "
+                ),
+            },
+            clear=True,
+        ):
+            allow_all, allowed, allow_creds = get_cors_settings(debug=False)
+            self.assertFalse(allow_all)
+            self.assertEqual(
+                allowed,
+                [
+                    "https://prices.openfoodfacts.org",
+                    "https://openfoodfacts-explorer.vercel.app",
+                ],
+            )
+            self.assertTrue(allow_creds)
+
+    def test_get_cors_settings_debug_mode(self):
+        # Default DEBUG mode allows explicit local dev origins with credentials
+        with patch.dict(os.environ, {}, clear=True):
+            allow_all, allowed, allow_creds = get_cors_settings(debug=True)
+            self.assertFalse(allow_all)
+            self.assertEqual(
+                allowed,
+                [
+                    "http://localhost:5173",
+                    "http://127.0.0.1:5173",
+                    "http://localhost:8000",
+                    "http://127.0.0.1:8000",
+                ],
+            )
+            self.assertTrue(allow_creds)
+
+        # Enabling CORS_ALLOW_ALL_ORIGINS in DEBUG disables credentials
+        with patch.dict(
+            os.environ,
+            {"CORS_ALLOW_ALL_ORIGINS": "True", "CORS_ALLOW_CREDENTIALS": "True"},
+            clear=True,
+        ):
+            allow_all, _, allow_creds = get_cors_settings(debug=True)
+            self.assertTrue(allow_all)
+            self.assertFalse(allow_creds)
+
+    def test_cors_middleware_headers(self):
+        url = reverse("api:status")
+        trusted_origin = "https://prices.openfoodfacts.org"
+        untrusted_origin = "https://evil.example"
+
+        with override_settings(
+            CORS_ALLOW_ALL_ORIGINS=False,
+            CORS_ALLOWED_ORIGINS=[trusted_origin],
+            CORS_ALLOW_CREDENTIALS=True,
+        ):
+            allowed_response = self.client.get(url, headers={"Origin": trusted_origin})
+            self.assertEqual(allowed_response.status_code, 200)
+            self.assertEqual(
+                allowed_response["Access-Control-Allow-Origin"], trusted_origin
+            )
+            self.assertEqual(
+                allowed_response["Access-Control-Allow-Credentials"], "true"
+            )
+
+            preflight_response = self.client.options(
+                url,
+                headers={
+                    "Origin": trusted_origin,
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            self.assertEqual(preflight_response.status_code, 200)
+            self.assertEqual(
+                preflight_response["Access-Control-Allow-Origin"], trusted_origin
+            )
+            self.assertEqual(
+                preflight_response["Access-Control-Allow-Credentials"], "true"
+            )
+
+            blocked_response = self.client.get(
+                url, headers={"Origin": untrusted_origin}
+            )
+            self.assertEqual(blocked_response.status_code, 200)
+            self.assertNotIn("Access-Control-Allow-Origin", blocked_response)
+            self.assertNotIn("Access-Control-Allow-Credentials", blocked_response)
+
+        with override_settings(
+            CORS_ALLOW_ALL_ORIGINS=False,
+            CORS_ALLOWED_ORIGINS=[],
+            CORS_ALLOW_CREDENTIALS=True,
+        ):
+            empty_allowlist_response = self.client.get(
+                url, headers={"Origin": untrusted_origin}
+            )
+            self.assertEqual(empty_allowlist_response.status_code, 200)
+            self.assertNotIn("Access-Control-Allow-Origin", empty_allowlist_response)
+            self.assertNotIn(
+                "Access-Control-Allow-Credentials", empty_allowlist_response
+            )
