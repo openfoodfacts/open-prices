@@ -102,7 +102,7 @@ class Command(BaseCommand):
                     COUNT(t1.id) > 1
                 )
                 SELECT
-                    t1.proof_id, t1.{comparison_field}, t1.id
+                    t1.proof_id, t1.{comparison_field}, t1.price, t1.id
                 FROM
                     prices as t1
                 JOIN duplicated_products as t2 ON (
@@ -111,21 +111,21 @@ class Command(BaseCommand):
                     AND t1.proof_id = t2.proof_id
                 )
                 ORDER BY
-                    (t1.proof_id, t1.{comparison_field}, t1.id) ASC;
+                    (t1.proof_id, t1.{comparison_field}, t1.price, t1.id) ASC;
                 """
         )
 
         deleted = 0
         price_tag_updated = 0
 
-        # The list of prices is already ordered by proof_id, comparison_field
-        # and id (ascending), so we can use groupby to group them.
+        # The list of prices is already ordered by proof_id, comparison_field,
+        # price and id (ascending), so we can use groupby to group them.
         for key, price_group in groupby(
             duplicate_prices,
-            key=lambda x: (x.proof_id, getattr(x, comparison_field)),
+            key=lambda x: (x.proof_id, getattr(x, comparison_field), x.price),
         ):
             price_list = list(price_group)
-            proof_id, value = key
+            proof_id, value, _price = key
             self.stdout.write(
                 f"Found {len(price_list)} duplicate prices for proof {proof_id} with value {value}"
             )

@@ -1571,3 +1571,24 @@ class TestOutlierDetection(TestCase):
             find_outliers(target_date=datetime.date.fromisoformat("2026-07-06"))
         )
         self.assertEqual(len(outliers), 0)
+
+
+class TestRemoveDuplicatePricesCommand(TestCase):
+    def test_keeps_distinct_prices_for_same_proof_and_product(self):
+        import io
+        from django.core import management
+
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        product = ProductFactory(code="3017620422003")
+        p1_a = PriceFactory(proof=proof, product_code=product.code, price=Decimal("1.99"))
+        PriceFactory(proof=proof, product_code=product.code, price=Decimal("1.99"))
+        p2_a = PriceFactory(proof=proof, product_code=product.code, price=Decimal("2.99"))
+        PriceFactory(proof=proof, product_code=product.code, price=Decimal("2.99"))
+
+        management.call_command(
+            "remove_duplicate_prices", "--apply", stdout=io.StringIO()
+        )
+        remaining_ids = list(
+            Price.objects.filter(proof=proof).order_by("id").values_list("id", flat=True)
+        )
+        self.assertEqual(remaining_ids, [p1_a.id, p2_a.id])
