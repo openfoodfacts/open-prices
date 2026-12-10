@@ -1528,9 +1528,7 @@ class MLModelTest(TestCase):
             proof = ProofFactory(
                 file_path=file_path, type=proof_constants.TYPE_PRICE_TAG
             )
-            price_tag = PriceTagFactory(
-                proof=proof, bounding_box=[0.5, 0.5, 1.0, 1.0]
-            )
+            price_tag = PriceTagFactory(proof=proof, bounding_box=[0.5, 0.5, 1.0, 1.0])
             prediction = PriceTagPrediction.objects.create(
                 price_tag=price_tag,
                 type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
