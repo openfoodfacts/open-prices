@@ -6,6 +6,7 @@ from typing import Literal
 import cv2
 import numpy as np
 from django.conf import settings
+from django.db import transaction
 from google import genai
 from openfoodfacts.barcode import normalize_barcode
 from openfoodfacts.ml.object_detection import ObjectDetectionRawResult, ObjectDetector
@@ -669,12 +670,13 @@ def update_price_tag_extraction(price_tag_id: int) -> PriceTagPrediction | None:
     data, thought_tokens = extraction_result
 
     try:
-        price_tag_prediction.model_name = common_google.GEMINI_MODEL_NAME
-        price_tag_prediction.model_version = common_google.GEMINI_MODEL_VERSION
-        price_tag_prediction.schema_version = LABEL_SCHEMA_VERSION
-        price_tag_prediction.data = data.model_dump()
-        price_tag_prediction.thought_tokens = thought_tokens
-        price_tag_prediction.save()
+        with transaction.atomic():
+            price_tag_prediction.model_name = common_google.GEMINI_MODEL_NAME
+            price_tag_prediction.model_version = common_google.GEMINI_MODEL_VERSION
+            price_tag_prediction.schema_version = LABEL_SCHEMA_VERSION
+            price_tag_prediction.data = data.model_dump()
+            price_tag_prediction.thought_tokens = thought_tokens
+            price_tag_prediction.save()
         return price_tag_prediction
     except Exception as e:
         logger.exception(e)

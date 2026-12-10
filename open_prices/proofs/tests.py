@@ -1544,6 +1544,45 @@ class MLModelTest(TestCase):
         prediction.refresh_from_db()
         self.assertEqual(prediction.data, {"barcode": "3017620422003"})
 
+    def test_update_price_tag_extraction_rolls_back_on_receiver_error(self):
+        updated_label = Label(
+            type="PRODUCT",
+            prices=[LabelPrice(price=2.5, currency="EUR", price_per=Unit.UNIT)],
+            origin=None,
+            organic=False,
+            barcode="8001505005707",
+            product_name="Nocciolata",
+        )
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            new_image_dir = Path(tmpdirname)
+            file_path = new_image_dir / "1.jpg"
+            cv2.imwrite(file_path.as_posix(), self.image)
+            proof = ProofFactory(
+                file_path=file_path, type=proof_constants.TYPE_PRICE_TAG
+            )
+            price_tag = PriceTagFactory(proof=proof, bounding_box=[0.5, 0.5, 1.0, 1.0])
+            prediction = PriceTagPrediction.objects.create(
+                price_tag=price_tag,
+                type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+                schema_version="2.0",
+                data={"barcode": "3017620422003"},
+            )
+            with (
+                unittest.mock.patch(
+                    "open_prices.proofs.ml.price_tags.extract_from_price_tag",
+                    return_value=unittest.mock.MagicMock(
+                        parsed=updated_label, text="", candidates=[]
+                    ),
+                ),
+                unittest.mock.patch.object(
+                    PriceTag, "update_tags", side_effect=RuntimeError("tag sync failed")
+                ),
+            ):
+                result = update_price_tag_extraction(price_tag.id)
+        self.assertIsNone(result)
+        prediction.refresh_from_db()
+        self.assertEqual(prediction.data, {"barcode": "3017620422003"})
+
 
 class PriceTagExtractionNotReadyForLLMProcessingTest(TestCase):
     def setUp(self):
