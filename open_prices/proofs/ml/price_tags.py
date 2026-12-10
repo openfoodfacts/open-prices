@@ -669,18 +669,14 @@ def update_price_tag_extraction(price_tag_id: int) -> PriceTagPrediction | None:
         return None
     data, thought_tokens = extraction_result
 
-    try:
-        with transaction.atomic():
-            price_tag_prediction.model_name = common_google.GEMINI_MODEL_NAME
-            price_tag_prediction.model_version = common_google.GEMINI_MODEL_VERSION
-            price_tag_prediction.schema_version = LABEL_SCHEMA_VERSION
-            price_tag_prediction.data = data.model_dump()
-            price_tag_prediction.thought_tokens = thought_tokens
-            price_tag_prediction.save()
-        return price_tag_prediction
-    except Exception as e:
-        logger.exception(e)
-        return None
+    with transaction.atomic():
+        price_tag_prediction.model_name = common_google.GEMINI_MODEL_NAME
+        price_tag_prediction.model_version = common_google.GEMINI_MODEL_VERSION
+        price_tag_prediction.schema_version = LABEL_SCHEMA_VERSION
+        price_tag_prediction.data = data.model_dump()
+        price_tag_prediction.thought_tokens = thought_tokens
+        price_tag_prediction.save()
+    return price_tag_prediction
 
 
 def create_price_tags_from_proof_prediction(

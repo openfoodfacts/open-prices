@@ -1577,9 +1577,9 @@ class MLModelTest(TestCase):
                 unittest.mock.patch.object(
                     PriceTag, "update_tags", side_effect=RuntimeError("tag sync failed")
                 ),
+                self.assertRaises(RuntimeError),
             ):
-                result = update_price_tag_extraction(price_tag.id)
-        self.assertIsNone(result)
+                update_price_tag_extraction(price_tag.id)
         prediction.refresh_from_db()
         self.assertEqual(prediction.data, {"barcode": "3017620422003"})
 
