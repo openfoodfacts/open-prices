@@ -45,7 +45,7 @@ from open_prices.proofs.ml.classification import (
     proof_classification_model_config,
     run_and_save_proof_type_prediction,
 )
-from open_prices.proofs.ml.common import DiscountType, Unit
+from open_prices.proofs.ml.common import DiscountType, RawCategory, Unit
 from open_prices.proofs.ml.ocr import fetch_and_save_ocr_data
 from open_prices.proofs.ml.price_tags import (
     PRICE_TAG_DETECTOR_MODEL_NAME,
@@ -1443,6 +1443,109 @@ class MLModelTest(TestCase):
             ).exists()
         )
 
+    def test_update_price_tag_extraction(self):
+        ProductFactory(code="3017620422003")
+        location = LocationFactory(osm_tags=[location_constants.OSM_TAG_ORGANIC_ONLY])
+        initial_label = Label(
+            type="PRODUCT",
+            prices=[LabelPrice(price=2.5, currency="EUR", price_per=Unit.UNIT)],
+            origin=None,
+            organic=False,
+            barcode="3017620422003",
+            product_name="Nutella",
+        )
+        updated_label = Label(
+            type="CATEGORY",
+            category=RawCategory.APPLES,
+            prices=[LabelPrice(price=3.0, currency="EUR", price_per=Unit.KILOGRAM)],
+            origin=None,
+            organic=False,
+            barcode="",
+            product_name="Apples",
+        )
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            new_image_dir = Path(tmpdirname)
+            file_path = new_image_dir / "1.jpg"
+            cv2.imwrite(file_path.as_posix(), self.image)
+            proof = ProofFactory(
+                file_path=file_path,
+                type=proof_constants.TYPE_PRICE_TAG,
+                location=location,
+                location_osm_id=location.osm_id,
+                location_osm_type=location.osm_type,
+            )
+            price_tag = PriceTagFactory(
+                proof=proof,
+                bounding_box=[0.5, 0.5, 1.0, 1.0],
+                tags=["high-quality"],
+            )
+            with unittest.mock.patch(
+                "open_prices.proofs.ml.price_tags.extract_from_price_tag",
+                return_value=unittest.mock.MagicMock(
+                    parsed=initial_label, text="", candidates=[]
+                ),
+            ):
+                prediction = run_and_save_price_tag_extraction(price_tag)
+            self.assertIsNotNone(prediction)
+            price_tag.refresh_from_db()
+            self.assertIn(
+                proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID, price_tag.tags
+            )
+            self.assertIn(
+                proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS, price_tag.tags
+            )
+            self.assertIn("high-quality", price_tag.tags)
+
+            with unittest.mock.patch(
+                "open_prices.proofs.ml.price_tags.extract_from_price_tag",
+                return_value=unittest.mock.MagicMock(
+                    parsed=updated_label, text="", candidates=[]
+                ),
+            ):
+                updated_prediction = update_price_tag_extraction(price_tag.id)
+        self.assertIsNotNone(updated_prediction)
+        self.assertEqual(updated_prediction.id, prediction.id)
+        self.assertEqual(updated_prediction.data["raw_barcode"], "")
+        self.assertEqual(updated_prediction.data["similar_barcodes"], [])
+        self.assertTrue(updated_prediction.data["organic"])
+        price_tag.refresh_from_db()
+        self.assertNotIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID, price_tag.tags
+        )
+        self.assertNotIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS, price_tag.tags
+        )
+        self.assertIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_CATEGORY_TAG_VALID, price_tag.tags
+        )
+        self.assertIn("high-quality", price_tag.tags)
+
+    def test_update_price_tag_extraction_failed(self):
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            new_image_dir = Path(tmpdirname)
+            file_path = new_image_dir / "1.jpg"
+            cv2.imwrite(file_path.as_posix(), self.image)
+            proof = ProofFactory(
+                file_path=file_path, type=proof_constants.TYPE_PRICE_TAG
+            )
+            price_tag = PriceTagFactory(
+                proof=proof, bounding_box=[0.5, 0.5, 1.0, 1.0]
+            )
+            prediction = PriceTagPrediction.objects.create(
+                price_tag=price_tag,
+                type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+                schema_version="2.0",
+                data={"barcode": "3017620422003"},
+            )
+            with unittest.mock.patch(
+                "open_prices.proofs.ml.price_tags.extract_from_price_tag",
+                return_value=unittest.mock.MagicMock(parsed=None, text="error"),
+            ):
+                result = update_price_tag_extraction(price_tag.id)
+        self.assertIsNone(result)
+        prediction.refresh_from_db()
+        self.assertEqual(prediction.data, {"barcode": "3017620422003"})
+
 
 class PriceTagExtractionNotReadyForLLMProcessingTest(TestCase):
     def setUp(self):
@@ -1962,6 +2065,64 @@ class PriceTagPredictionTest(TestCase):
         )
         self.assertFalse(
             self.price_tag_empty_prediction.has_predicted_category_tag_valid()
+        )
+
+    def test_update_tags_preserves_added_tag_when_other_tag_already_present(self):
+        price_tag = PriceTagFactory(
+            bounding_box=[0.5, 0.5, 0.6, 0.6],
+            proof=self.proof,
+            tags=[
+                "high-quality",
+                proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS,
+            ],
+        )
+        PriceTagPrediction.objects.create(
+            price_tag=price_tag,
+            type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+            schema_version="2.0",
+            data={"barcode": "8001505005707", "category": "other"},
+        )
+        price_tag.refresh_from_db()
+        self.assertIn("high-quality", price_tag.tags)
+        self.assertIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID, price_tag.tags
+        )
+        self.assertIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS, price_tag.tags
+        )
+
+    def test_update_tags_on_prediction_update_removes_stale_tags(self):
+        price_tag = PriceTagFactory(
+            bounding_box=[0.6, 0.6, 0.7, 0.7],
+            proof=self.proof,
+            tags=["high-quality"],
+        )
+        prediction = PriceTagPrediction.objects.create(
+            price_tag=price_tag,
+            type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+            schema_version="2.0",
+            data={"barcode": "8001505005707", "category": "other"},
+        )
+        price_tag.refresh_from_db()
+        self.assertIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID, price_tag.tags
+        )
+        self.assertIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS, price_tag.tags
+        )
+
+        prediction.data = {"barcode": "", "category": "en:tomatoes"}
+        prediction.save()
+        price_tag.refresh_from_db()
+        self.assertIn("high-quality", price_tag.tags)
+        self.assertNotIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID, price_tag.tags
+        )
+        self.assertNotIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS, price_tag.tags
+        )
+        self.assertIn(
+            proof_constants.PRICE_TAG_PREDICTION_TAG_CATEGORY_TAG_VALID, price_tag.tags
         )
 
 

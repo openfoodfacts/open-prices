@@ -468,7 +468,11 @@ def run_and_save_price_tag_classification_from_id(price_tag_id: int) -> None:
 
     :param price_tag_id the ID of the PriceTag instance to classify
     """
-    price_tag = PriceTag.objects.filter(id=price_tag_id).select_related("proof").first()
+    price_tag = (
+        PriceTag.objects.filter(id=price_tag_id)
+        .select_related("proof", "proof__location")
+        .first()
+    )
 
     if not price_tag:
         logger.error("Price tag with id %s not found", price_tag_id)
@@ -521,16 +525,8 @@ def find_similar_barcodes(barcode: str) -> list[BarcodeSimilarityMatch]:
     ]
 
 
-def run_and_save_price_tag_extraction(
-    price_tag: PriceTag,
-) -> PriceTagPrediction | None:
-    """Extract information from a price tag using the Gemini model and save the
-    prediction in the database.
-
-    :param price_tag: the PriceTag instance to extract information from
-    :return: the PriceTagPrediction instance created, or None if the extraction
-        failed
-    """
+def _can_run_price_tag_extraction(price_tag: PriceTag) -> bool:
+    """Return True if the proof is ready for LLM processing and its image exists."""
     proof = price_tag.proof
     if not proof.ready_for_llm_processing:
         logger.debug(
@@ -538,14 +534,21 @@ def run_and_save_price_tag_extraction(
             price_tag.id,
             proof.id,
         )
-        return None
+        return False
     if proof.file_path_full is None or not Path(proof.file_path_full).exists():
         logger.error("Proof file not found: %s", proof.file_path_full)
-        return None
+        return False
+    return True
 
+
+def _extract_price_tag_label_data(
+    price_tag: PriceTag,
+) -> tuple[LabelWithSimilarBarcodes, str | None] | None:
+    """Crop the price tag, run Gemini extraction, and apply barcode/OSM post-processing."""
+    proof = price_tag.proof
     cropped_image = crop_image(proof.file_path_full, price_tag.bounding_box)
     response = extract_from_price_tag(cropped_image)
-    if response.parsed is None:
+    if response.parsed is None or not isinstance(response.parsed, Label):
         logger.info(
             "Failed to extract price tag for price tag id %s: %s",
             price_tag.id,
@@ -570,6 +573,27 @@ def run_and_save_price_tag_extraction(
     # (if organic only)
     if data.type == "CATEGORY" and proof.location and proof.location.is_organic_only:
         data.organic = True
+    return data, common_google.extract_thought_tokens(response)
+
+
+def run_and_save_price_tag_extraction(
+    price_tag: PriceTag,
+) -> PriceTagPrediction | None:
+    """Extract information from a price tag using the Gemini model and save the
+    prediction in the database.
+
+    :param price_tag: the PriceTag instance to extract information from
+    :return: the PriceTagPrediction instance created, or None if the extraction
+        failed
+    """
+    if not _can_run_price_tag_extraction(price_tag):
+        return None
+
+    extraction_result = _extract_price_tag_label_data(price_tag)
+    if extraction_result is None:
+        return None
+    data, thought_tokens = extraction_result
+
     try:
         return PriceTagPrediction.objects.create(
             price_tag=price_tag,
@@ -578,7 +602,7 @@ def run_and_save_price_tag_extraction(
             model_version=common_google.GEMINI_MODEL_VERSION,
             schema_version=LABEL_SCHEMA_VERSION,
             data=data.model_dump(),
-            thought_tokens=common_google.extract_thought_tokens(response),
+            thought_tokens=thought_tokens,
         )
     except Exception as e:
         logger.exception(e)
@@ -594,7 +618,11 @@ def run_and_save_price_tag_extraction_from_id(price_tag_id: int) -> None:
 
     :param price_tag_id the ID of the PriceTag instance to extract information
     """
-    price_tag = PriceTag.objects.filter(id=price_tag_id).select_related("proof").first()
+    price_tag = (
+        PriceTag.objects.filter(id=price_tag_id)
+        .select_related("proof", "proof__location")
+        .first()
+    )
 
     if not price_tag:
         logger.error("Price tag with id %s not found", price_tag_id)
@@ -606,25 +634,22 @@ def run_and_save_price_tag_extraction_from_id(price_tag_id: int) -> None:
 def update_price_tag_extraction(price_tag_id: int) -> PriceTagPrediction | None:
     """Update the price tag extraction prediction using the Gemini model.
 
-    :param price_tag: the PriceTag instance associated with the prediction
-    :return: the updated PriceTagPrediction instance
+    :param price_tag_id: the ID of the PriceTag instance associated with the
+        prediction
+    :return: the updated PriceTagPrediction instance, or None if the extraction
+        failed or cannot run
     """
-    price_tag = PriceTag.objects.filter(id=price_tag_id).select_related("proof").first()
+    price_tag = (
+        PriceTag.objects.filter(id=price_tag_id)
+        .select_related("proof", "proof__location")
+        .first()
+    )
 
     if not price_tag:
         logger.error("Price tag with id %s not found", price_tag_id)
         return None
 
-    proof = price_tag.proof
-    if not proof.ready_for_llm_processing:
-        logger.debug(
-            "Skipping price tag %s, proof %s not ready for LLM processing",
-            price_tag.id,
-            proof.id,
-        )
-        return None
-    if proof.file_path_full is None or not Path(proof.file_path_full).exists():
-        logger.error("Proof file not found: %s", proof.file_path_full)
+    if not _can_run_price_tag_extraction(price_tag):
         return None
 
     price_tag_prediction = PriceTagPrediction.objects.filter(
@@ -638,17 +663,22 @@ def update_price_tag_extraction(price_tag_id: int) -> PriceTagPrediction | None:
         )
         return None
 
-    cropped_image = crop_image(proof.file_path_full, price_tag.bounding_box)
-    gemini_response = extract_from_price_tag(cropped_image)
-    price_tag_prediction.model_name = common_google.GEMINI_MODEL_NAME
-    price_tag_prediction.model_version = common_google.GEMINI_MODEL_VERSION
-    price_tag_prediction.schema_version = LABEL_SCHEMA_VERSION
-    price_tag_prediction.data = gemini_response.parsed.model_dump()
-    price_tag_prediction.thought_tokens = common_google.extract_thought_tokens(
-        gemini_response
-    )
-    price_tag_prediction.save()
-    return price_tag_prediction
+    extraction_result = _extract_price_tag_label_data(price_tag)
+    if extraction_result is None:
+        return None
+    data, thought_tokens = extraction_result
+
+    try:
+        price_tag_prediction.model_name = common_google.GEMINI_MODEL_NAME
+        price_tag_prediction.model_version = common_google.GEMINI_MODEL_VERSION
+        price_tag_prediction.schema_version = LABEL_SCHEMA_VERSION
+        price_tag_prediction.data = data.model_dump()
+        price_tag_prediction.thought_tokens = thought_tokens
+        price_tag_prediction.save()
+        return price_tag_prediction
+    except Exception as e:
+        logger.exception(e)
+        return None
 
 
 def create_price_tags_from_proof_prediction(

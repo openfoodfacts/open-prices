@@ -791,9 +791,17 @@ class PriceTag(models.Model):
     def image_path_full(self):
         return str(settings.IMAGES_DIR / self.image_path)
 
-    def set_tag(self, tag: str, save: bool = True):
+    def set_tag(self, tag: str, save: bool = True) -> bool:
         if tag not in self.tags:
             self.tags.append(tag)
+            if save:
+                self.save(update_fields=["tags"])
+            return True
+        return False
+
+    def remove_tag(self, tag: str, save: bool = True) -> bool:
+        if tag in self.tags:
+            self.tags.remove(tag)
             if save:
                 self.save(update_fields=["tags"])
             return True
@@ -802,7 +810,10 @@ class PriceTag(models.Model):
     def get_prediction_from_type(self, type: str):
         return self.predictions.filter(type=type).first()
 
-    def update_tags(self):
+    def update_tags(self) -> None:
+        """Synchronize extraction-derived tags on this PriceTag from its extraction
+        prediction.
+        """
         changes = False
         # prediction tags
         from open_prices.proofs.ml.price_tags import (
@@ -814,20 +825,25 @@ class PriceTag(models.Model):
         prediction = self.get_prediction_from_type(
             proof_constants.PRICE_TAG_EXTRACTION_TYPE
         )
-        if prediction:
-            if price_tag_prediction_has_predicted_barcode_valid(prediction):
-                changes = self.set_tag(
-                    proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID, save=False
-                )
-            if price_tag_prediction_has_predicted_product_exists(prediction):
-                changes = self.set_tag(
-                    proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS, save=False
-                )
-            if price_tag_prediction_has_predicted_category_tag_valid(prediction):
-                changes = self.set_tag(
-                    proof_constants.PRICE_TAG_PREDICTION_TAG_CATEGORY_TAG_VALID,
-                    save=False,
-                )
+        tag_checks = (
+            (
+                proof_constants.PRICE_TAG_PREDICTION_TAG_BARCODE_VALID,
+                price_tag_prediction_has_predicted_barcode_valid,
+            ),
+            (
+                proof_constants.PRICE_TAG_PREDICTION_TAG_PRODUCT_EXISTS,
+                price_tag_prediction_has_predicted_product_exists,
+            ),
+            (
+                proof_constants.PRICE_TAG_PREDICTION_TAG_CATEGORY_TAG_VALID,
+                price_tag_prediction_has_predicted_category_tag_valid,
+            ),
+        )
+        for tag, check in tag_checks:
+            if prediction and check(prediction):
+                changes |= self.set_tag(tag, save=False)
+            else:
+                changes |= self.remove_tag(tag, save=False)
         # save
         if changes:
             self.save(update_fields=["tags"])
@@ -1014,12 +1030,14 @@ def price_tag_prediction_post_create_increment_counts(
 
 
 @receiver(signals.post_save, sender=PriceTagPrediction)
-def price_tag_prediction_post_create_update_price_tag_tags(
+def price_tag_prediction_post_save_update_price_tag_tags(
     sender, instance, created, **kwargs
 ):
-    if created:
-        if instance.price_tag_id:
-            instance.price_tag.update_tags()
+    if (
+        instance.price_tag_id
+        and instance.type == proof_constants.PRICE_TAG_EXTRACTION_TYPE
+    ):
+        instance.price_tag.update_tags()
 
 
 class ReceiptItemQuerySet(models.QuerySet):
