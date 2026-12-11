@@ -95,7 +95,7 @@ from open_prices.proofs.utils import (
     match_category_price_tag_with_category_price,
     match_product_price_tag_with_product_price,
     match_proof_price_tags_with_prices,
-    match_receipt_item_with_price,
+    match_proof_receipt_items_with_prices,
     open_proof_image_cv2,
     save_anonymized_receipt,
     select_proof_image_dir,
@@ -2789,9 +2789,28 @@ class ReceiptItemMatchingUtilsTest(TestCase):
             location=cls.proof.location,
         )
 
-    def test_match_receipt_item_with_price(self):
-        self.assertTrue(match_receipt_item_with_price(self.receipt_item, self.price))
-        # add an extra price with the same price
+    def test_match_proof_receipt_items_with_prices(self):
+        # dry run: matches are returned, but not saved
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True),
+            [(self.receipt_item, self.price)],
+        )
+        self.assertEqual(
+            self.proof.receipt_items.filter(price__isnull=False).count(), 0
+        )
+        # real run
+        match_proof_receipt_items_with_prices(self.proof)
+        self.receipt_item.refresh_from_db()
+        self.assertEqual(self.receipt_item.price_id, self.price.id)
+        self.assertEqual(
+            self.receipt_item.status,
+            str(proof_constants.ReceiptItemStatus.linked_to_price.value),
+        )
+        # nothing left to match
+        self.assertEqual(match_proof_receipt_items_with_prices(self.proof), [])
+
+    def test_match_proof_receipt_items_with_prices_not_unique(self):
+        # same price twice in the proof: no match
         PriceFactory(
             type=price_constants.TYPE_PRODUCT,
             product_code="0123456789101",
@@ -2799,7 +2818,35 @@ class ReceiptItemMatchingUtilsTest(TestCase):
             proof=self.proof,
             location=self.proof.location,
         )
-        self.assertFalse(match_receipt_item_with_price(self.receipt_item, self.price))
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
+        )
+
+    def test_match_proof_receipt_items_with_prices_skip_handled(self):
+        # receipt item already handled by a user (ex: deleted): skipped
+        self.receipt_item.status = proof_constants.ReceiptItemStatus.deleted.value
+        self.receipt_item.save()
+        # receipt item without predicted price: skipped
+        ReceiptItemFactory(predicted_data={}, proof=self.proof)
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
+        )
+
+    def test_match_receipt_items_with_existing_prices_command(self):
+        management.call_command(
+            "match_receipt_items_with_existing_prices",
+            "--dry-run",
+            stdout=io.StringIO(),
+        )
+        self.assertEqual(
+            self.proof.receipt_items.filter(price__isnull=False).count(), 0
+        )
+        management.call_command(
+            "match_receipt_items_with_existing_prices", stdout=io.StringIO()
+        )
+        self.assertEqual(
+            self.proof.receipt_items.filter(price__isnull=False).count(), 1
+        )
 
 
 class TestComputeFileMd5(TestCase):
