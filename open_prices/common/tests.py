@@ -1,7 +1,10 @@
 import datetime
+import gzip
+import json
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -313,9 +316,10 @@ class ImportProductDbTest(TestCase):
             },
         ]
         with patch.object(common_openfoodfacts, "ProductDataset", return_value=dataset):
-            common_openfoodfacts.import_product_db(
+            result = common_openfoodfacts.import_product_db(
                 flavor=Flavor.opff, force_update=True
             )
+        self.assertEqual(result, {"added": 1, "updated": 1})
         self.product_off.refresh_from_db()
         self.assertEqual(self.product_off.source, Flavor.off)
         self.assertEqual(self.product_off.product_name, "OFF product")
@@ -363,6 +367,145 @@ class ImportProductDbTest(TestCase):
         product = Product.objects.get(code="5449000000996")
         self.assertEqual(product.product_name, "Modified product")
         self.assertEqual(product.price_count, 3)
+
+    def test_import_product_db_stream(self):
+        dataset = [
+            {
+                "code": "3274080005003",
+                "product_type": "petfood",
+                "product_name": "New OPFF product",
+                "last_modified_t": int(
+                    datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC).timestamp()
+                ),
+            },
+        ]
+        with (
+            patch.object(common_openfoodfacts, "ProductDataset") as mock_dataset,
+            patch.object(
+                common_openfoodfacts, "StreamingProductDataset", return_value=dataset
+            ) as mock_streaming_dataset,
+        ):
+            result = common_openfoodfacts.import_product_db(
+                flavor=Flavor.opff, stream=True
+            )
+        mock_dataset.assert_not_called()
+        mock_streaming_dataset.assert_called_once_with(
+            flavor=Flavor.opff, obsolete=False
+        )
+        self.assertEqual(result, {"added": 1, "updated": 0})
+        self.assertEqual(Product.objects.get(code="3274080005003").source, Flavor.opff)
+
+
+def mock_dump_response(content: bytes, status_code: int = 206, fail_after=None):
+    """A streamed HTTP response, that can drop the connection after N bytes"""
+    response = MagicMock(status_code=status_code)
+    response.__enter__.return_value = response
+
+    def iter_content(chunk_size):
+        sent = 0
+        for i in range(0, len(content), 10):
+            if fail_after is not None and sent >= fail_after:
+                raise requests.ConnectionError("connection dropped")
+            chunk = content[i : i + 10]
+            sent += len(chunk)
+            yield chunk
+
+    response.iter_content.side_effect = iter_content
+    return response
+
+
+class StreamJsonlTest(TestCase):
+    URL = "https://static.openfoodfacts.org/data/openfoodfacts-products.jsonl.gz"
+    PRODUCTS = [{"code": str(i), "product_name": f"Product {i}"} for i in range(20)]
+
+    def gzip_lines(self, products):
+        return gzip.compress(
+            "".join(json.dumps(product) + "\n" for product in products).encode()
+        )
+
+    def test_get_dump_url(self):
+        self.assertEqual(common_openfoodfacts.get_dump_url(Flavor.off), self.URL)
+        self.assertEqual(
+            common_openfoodfacts.get_dump_url(Flavor.off, obsolete=True),
+            "https://static.openfoodfacts.org/data/openfoodfacts-products_obsolete.jsonl.gz",
+        )
+        self.assertEqual(
+            common_openfoodfacts.get_dump_url(Flavor.opff),
+            "https://static.openpetfoodfacts.org/data/openpetfoodfacts-products.jsonl.gz",
+        )
+
+    def test_stream_jsonl(self):
+        response = mock_dump_response(self.gzip_lines(self.PRODUCTS))
+        with patch.object(
+            common_openfoodfacts.http_session, "get", return_value=response
+        ) as mock_get:
+            products = list(common_openfoodfacts.stream_jsonl(self.URL))
+        self.assertEqual(products, self.PRODUCTS)
+        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args.kwargs["headers"], {"Range": "bytes=0-"})
+
+    def test_stream_jsonl_multi_member_gzip(self):
+        content = self.gzip_lines(self.PRODUCTS[:10]) + self.gzip_lines(
+            self.PRODUCTS[10:]
+        )
+        response = mock_dump_response(content)
+        with patch.object(
+            common_openfoodfacts.http_session, "get", return_value=response
+        ):
+            products = list(common_openfoodfacts.stream_jsonl(self.URL))
+        self.assertEqual(products, self.PRODUCTS)
+
+    def test_stream_jsonl_resume_after_connection_dropped(self):
+        content = self.gzip_lines(self.PRODUCTS)
+        responses = [
+            mock_dump_response(content, fail_after=50),
+            mock_dump_response(content[50:]),
+        ]
+        with (
+            patch.object(
+                common_openfoodfacts.http_session, "get", side_effect=responses
+            ) as mock_get,
+            patch.object(common_openfoodfacts.time, "sleep"),
+        ):
+            products = list(common_openfoodfacts.stream_jsonl(self.URL))
+        self.assertEqual(products, self.PRODUCTS)
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertEqual(mock_get.call_args.kwargs["headers"], {"Range": "bytes=50-"})
+
+    def test_stream_jsonl_max_retries(self):
+        with (
+            patch.object(
+                common_openfoodfacts.http_session,
+                "get",
+                side_effect=requests.ConnectionError("down"),
+            ) as mock_get,
+            patch.object(common_openfoodfacts.time, "sleep"),
+        ):
+            with self.assertRaises(requests.ConnectionError):
+                list(common_openfoodfacts.stream_jsonl(self.URL, max_retries=2))
+        self.assertEqual(mock_get.call_count, 3)
+
+    def test_stream_jsonl_unexpected_status(self):
+        # e.g. 200: the server ignored the Range header (no resume possible)
+        response = mock_dump_response(b"", status_code=200)
+        with patch.object(
+            common_openfoodfacts.http_session, "get", return_value=response
+        ):
+            with self.assertRaises(RuntimeError):
+                list(common_openfoodfacts.stream_jsonl(self.URL))
+
+    def test_streaming_product_dataset(self):
+        dataset = common_openfoodfacts.StreamingProductDataset(
+            flavor=Flavor.off, obsolete=True
+        )
+        self.assertEqual(
+            dataset.url, common_openfoodfacts.get_dump_url(Flavor.off, obsolete=True)
+        )
+        with patch.object(
+            common_openfoodfacts, "stream_jsonl", return_value=iter(self.PRODUCTS)
+        ) as mock_stream_jsonl:
+            self.assertEqual(list(dataset), self.PRODUCTS)
+        mock_stream_jsonl.assert_called_once_with(dataset.url)
 
 
 class CustomExceptionHandlerTest(TestCase):
