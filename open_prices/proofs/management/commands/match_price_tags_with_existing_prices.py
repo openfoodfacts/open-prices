@@ -1,100 +1,82 @@
 from collections import Counter
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandParser
+from django.db.models import Exists, OuterRef, QuerySet
 
-from open_prices.prices import constants as price_constants
+from open_prices.prices.models import Price
 from open_prices.proofs.models import PriceTag, Proof
-from open_prices.proofs.utils import (
-    match_category_price_tag_with_category_price,
-    match_price_tag_with_price,
-    match_product_price_tag_with_product_price,
-)
-
-proof_qs = (
-    Proof.objects.has_type_price_tag()
-    .with_stats()
-    .filter(price_count_annotated__gt=0, price_tag_count_annotated__gt=0)
-)
+from open_prices.proofs.utils import match_proof_price_tags_with_prices
 
 
-def stats():
-    print("PriceTag:", PriceTag.objects.count())
-    print("Proof PRICE_TAG:", Proof.objects.has_type_price_tag().count())
-    print("Proof PRICE_TAG with prices & price_tags:", proof_qs.all().count())
-    print(
-        "PriceTag per status:",
-        Counter(PriceTag.objects.all().values_list("status", flat=True)),
-    )
-    print(
-        "PriceTag without a price_id:",
-        PriceTag.objects.filter(price_id__isnull=True).count(),
+def get_proof_queryset() -> QuerySet[Proof]:
+    """
+    PRICE_TAG proofs with at least 1 open price tag (no status, no price)
+    and at least 1 price not linked to a price tag
+    """
+    return (
+        Proof.objects.has_type_price_tag()
+        .filter(
+            Exists(
+                PriceTag.objects.filter(
+                    proof_id=OuterRef("id"), status__isnull=True, price__isnull=True
+                )
+            ),
+            Exists(
+                Price.objects.filter(proof_id=OuterRef("id"), price_tags__isnull=True)
+            ),
+        )
+        .order_by("id")
     )
 
 
 class Command(BaseCommand):
     """
-    For each proof...
-    try to match generated price_tags with existing prices
-    - skip proofs without price_tags or without prices
-    - skip price_tags that already have a price_id or that have no predictions
-    - finally loop on each price and try to match with the price_tag prediction data  # noqa
+    For each PRICE_TAG proof with open price tags & prices not linked to a price tag,
+    try to match them (see match_proof_price_tags_with_prices)
+    - price tags already handled (status set, ex: deleted) are skipped
+    - use --dry-run to only count the matches, without saving them
+    - use --verbosity 2 to print each match
     """
 
     help = "Match price tags with existing prices."
 
+    def add_arguments(self, parser: CommandParser) -> None:
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Only count the matches, without saving them.",
+        )
+
+    def stats(self) -> None:
+        self.stdout.write(
+            f"PriceTag per status: {dict(Counter(PriceTag.objects.values_list('status', flat=True)))}"
+        )
+        self.stdout.write(
+            f"PRICE_TAG proofs with open price tags & unlinked prices: {get_proof_queryset().count()}"
+        )
+
     def handle(self, *args, **options) -> None:  # type: ignore
+        dry_run = options["dry_run"]
+        verbose = options["verbosity"] >= 2
+
         self.stdout.write("=== Stats before ===")
-        stats()
+        self.stats()
 
         self.stdout.write(
-            "=== Running matching script on all PRICE_TAG proofs with prices & price_tags..."
+            f"=== Running matching script{' (dry run)' if dry_run else ''}..."
         )
-        proof_qs = Proof.objects.has_type_price_tag().prefetch_related(
-            "prices", "price_tags", "price_tags__predictions"
-        )
-        for index, proof in enumerate(
-            proof_qs.prefetch_related("price_tags__predictions").all()
-        ):
-            for price_tag in proof.price_tags.all():
-                if price_tag.price_id is not None:
-                    continue
-                elif price_tag.predictions.count() == 0:
-                    continue
-                else:
-                    for price in proof.prices.all():
-                        # skip if price already has a price_tag match
-                        if price.price_tags.count() > 0:
-                            continue
-                        # match product price
-                        elif (
-                            price.type == price_constants.TYPE_PRODUCT
-                            and match_product_price_tag_with_product_price(
-                                price_tag, price
-                            )
-                        ):
-                            price_tag.price_id = price.id
-                            price_tag.status = 1
-                            price_tag.save()
-                            break
-                        # match category price
-                        elif (
-                            price.type == price_constants.TYPE_CATEGORY
-                            and match_category_price_tag_with_category_price(
-                                price_tag, price
-                            )
-                        ):
-                            price_tag.price_id = price.id
-                            price_tag.status = 1
-                            price_tag.save()
-                            break
-                        # match only on price
-                        elif match_price_tag_with_price(price_tag, price):
-                            price_tag.price_id = price.id
-                            price_tag.status = 1
-                            price_tag.save()
-                            break
+        match_type_counter: Counter[str] = Counter()
+        for index, proof in enumerate(get_proof_queryset().iterator()):
+            matches = match_proof_price_tags_with_prices(proof, dry_run=dry_run)
+            for price_tag, price, match_type in matches:
+                match_type_counter[match_type] += 1
+                if verbose:
+                    self.stdout.write(
+                        f"Proof {proof.id}: PriceTag {price_tag.id} -> Price {price.id} ({match_type})"
+                    )
             if index % 500 == 0:
                 self.stdout.write(f"Processed {index} proofs")
+        self.stdout.write(f"Matches per type: {dict(match_type_counter)}")
 
         self.stdout.write("=== Stats after ===")
-        stats()
+        self.stats()

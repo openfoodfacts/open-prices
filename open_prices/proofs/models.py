@@ -800,6 +800,13 @@ class PriceTag(models.Model):
         return False
 
     def get_prediction_from_type(self, type: str):
+        # use the prefetched predictions if available (avoids 1 query per call)
+        if "predictions" in getattr(self, "_prefetched_objects_cache", {}):
+            return min(
+                (p for p in self.predictions.all() if p.type == type),
+                key=lambda p: p.id,
+                default=None,
+            )
         return self.predictions.filter(type=type).first()
 
     def update_tags(self):
