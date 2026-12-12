@@ -666,6 +666,23 @@ class UpdateListenerTest(TestCase):
             "0-0",
         )
         self.assertEqual(self.listener._get_latest_id("k5", "product_updates"), "$")
+        self.assertEqual(
+            self.mock_redis.set.call_args_list,
+            [call("k3", "1700000000099-0", nx=True), call("k4", "0-0", nx=True)],
+        )
+
+    def test_startup_preserves_a_checkpoint_written_by_another_listener(self) -> None:
+        self.mock_redis.get.side_effect = [None, b"1700000000005-0"]
+        self.mock_redis.xrevrange.return_value = [("1700000000006-0", {})]
+        self.mock_redis.set.return_value = None
+
+        self.assertEqual(
+            self.listener._get_latest_id("test:bulk:latest_id", "product_updates:bulk"),
+            "1700000000005-0",
+        )
+        self.mock_redis.set.assert_called_once_with(
+            "test:bulk:latest_id", "1700000000006-0", nx=True
+        )
 
     @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
     def test_deferred_bulk_after_primary_wakeup_uses_pinned_startup_cursor(
@@ -800,6 +817,39 @@ class UpdateListenerTest(TestCase):
                 call("test:bulk:latest_id", "1700000000020-0"),
                 call("test:bulk:latest_id", "1700000000021-0"),
             ]
+        )
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_bulk_continues_after_an_unparseable_entry(
+        self, mock_process_update: MagicMock
+    ) -> None:
+        latest_ids = {
+            "product_updates": "1700000000000-0",
+            "product_updates:bulk": "1700000000000-0",
+        }
+        self.mock_redis.xread.side_effect = [
+            [],
+            [
+                (
+                    "product_updates:bulk",
+                    [
+                        ("1700000000020-0", {}),
+                        ("1700000000021-0", self._raw_item("6666666666666")),
+                    ],
+                )
+            ],
+        ]
+
+        self.listener._process_next_batch(latest_ids)
+
+        mock_process_update.assert_called_once_with("6666666666666", Flavor.off)
+        self.assertEqual(latest_ids["product_updates:bulk"], "1700000000021-0")
+        self.assertEqual(
+            self.mock_redis.set.call_args_list,
+            [
+                call("test:bulk:latest_id", "1700000000020-0"),
+                call("test:bulk:latest_id", "1700000000021-0"),
+            ],
         )
 
 

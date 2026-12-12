@@ -52,43 +52,40 @@ class UpdateListener(BaseUpdateListener):
         self.block_ms = block_ms
 
     def _get_latest_id(self, latest_id_key: str, stream_name: str) -> str:
-        latest_id = self.redis_client.get(latest_id_key)
-        if latest_id:
-            latest_id_str = (
-                latest_id.decode() if isinstance(latest_id, bytes) else str(latest_id)
-            )
-            ms_part = latest_id_str.split("-")[0]
-            if ms_part.isdigit():
-                logger.info(
-                    "Latest ID processed for %s: %s (datetime: %s)",
-                    latest_id_key,
-                    latest_id_str,
-                    datetime.datetime.fromtimestamp(int(ms_part) / 1000),
-                )
-            else:
-                logger.info(
-                    "Latest ID processed for %s: %s", latest_id_key, latest_id_str
-                )
-            return latest_id_str
-
         # Capture a concrete stream tail ID once at startup instead of "$",
-        # so deferred reads (e.g., bulk entries postponed by primary traffic)
-        # never re-resolve "$" and skip newly arrived messages.
-        tail = cast(
-            StreamBatch | None, self.redis_client.xrevrange(stream_name, count=1)
-        )
-        if tail:
-            tail_id = tail[0][0]
+        # and persist it so deferred messages survive a listener restart.
+        latest_id = self.redis_client.get(latest_id_key)
+        while not latest_id:
+            tail = cast(
+                StreamBatch | None,
+                self.redis_client.xrevrange(stream_name, count=1),
+            )
+            tail_id = tail[0][0] if tail else "0-0"
             start_id = tail_id.decode() if isinstance(tail_id, bytes) else str(tail_id)
-        else:
-            start_id = "0-0"
-        logger.info(
-            "No latest ID found for %s, starting %s at %s",
-            latest_id_key,
-            stream_name,
-            start_id,
+            if self.redis_client.set(latest_id_key, start_id, nx=latest_id is None):
+                logger.info(
+                    "No latest ID found for %s, starting %s at %s",
+                    latest_id_key,
+                    stream_name,
+                    start_id,
+                )
+                return start_id
+            latest_id = self.redis_client.get(latest_id_key)
+
+        latest_id_str = (
+            latest_id.decode() if isinstance(latest_id, bytes) else str(latest_id)
         )
-        return start_id
+        ms_part = latest_id_str.split("-")[0]
+        if ms_part.isdigit():
+            logger.info(
+                "Latest ID processed for %s: %s (datetime: %s)",
+                latest_id_key,
+                latest_id_str,
+                datetime.datetime.fromtimestamp(int(ms_part) / 1000),
+            )
+        else:
+            logger.info("Latest ID processed for %s: %s", latest_id_key, latest_id_str)
+        return latest_id_str
 
     def _parse_product_update_event(
         self, stream_name: str, timestamp_id: str, item: dict[str, Any]
@@ -111,12 +108,16 @@ class UpdateListener(BaseUpdateListener):
         self, stream_name: str, batch: StreamBatch, latest_id_key: str
     ) -> str:
         for timestamp_id, item in batch:
-            event = self._parse_product_update_event(stream_name, timestamp_id, item)
             try:
+                event = self._parse_product_update_event(
+                    stream_name, timestamp_id, item
+                )
                 self.process_redis_update(event)
-            except Exception as e:
-                logger.exception(e)
-            self.redis_client.set(latest_id_key, event.id)
+            except Exception:
+                logger.exception(
+                    "Could not process %s entry %s", stream_name, timestamp_id
+                )
+            self.redis_client.set(latest_id_key, timestamp_id)
         return batch[-1][0]
 
     def _process_next_batch(self, latest_ids: dict[str, str]) -> None:
