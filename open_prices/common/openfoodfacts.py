@@ -1,7 +1,11 @@
 import datetime
 import functools
 import itertools
+import json
 import re
+import time
+import zlib
+from collections.abc import Iterator
 from logging import getLogger
 
 import openfoodfacts
@@ -18,6 +22,7 @@ from openfoodfacts import (
     Flavor,
     ProductDataset,
 )
+from openfoodfacts.dataset import DATASET_FILE_NAMES
 from openfoodfacts.images import generate_image_url
 from openfoodfacts.taxonomy import (
     create_taxonomy_mapping,
@@ -25,6 +30,7 @@ from openfoodfacts.taxonomy import (
     map_to_canonical_id,
 )
 from openfoodfacts.types import COUNTRY_CODE_TO_NAME, JSONType
+from openfoodfacts.utils import URLBuilder, http_session
 
 logger = getLogger(__name__)
 
@@ -425,12 +431,83 @@ def import_product_batch(
     return added_count, updated_count
 
 
+def get_dump_url(flavor: Flavor, obsolete: bool = False) -> str:
+    """The URL of the JSONL dump of a flavor (same as openfoodfacts.get_dataset)"""
+    file_name = DATASET_FILE_NAMES[flavor][DatasetType.jsonl]
+    if obsolete:
+        file_name = file_name.replace(".jsonl.gz", "_obsolete.jsonl.gz")
+    return f"{URLBuilder.static(flavor, Environment.org)}/data/{file_name}"
+
+
+def stream_jsonl(
+    url: str, max_retries: int = 10, retry_delay: int = 10
+) -> Iterator[JSONType]:
+    """Stream a (gzipped) JSONL file over HTTP, and yield its lines as dicts.
+
+    Nothing is saved to disk. If the connection drops, the download resumes at
+    the same byte (HTTP Range) with the same decompressor.
+
+    :param max_retries: the number of consecutive failed connections (without
+      any data received) before giving up
+    :param retry_delay: the delay (in seconds) before reconnecting
+    """
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    offset = 0
+    buffer = b""
+    retries = 0
+    while True:
+        try:
+            with http_session.get(
+                url, headers={"Range": f"bytes={offset}-"}, stream=True, timeout=120
+            ) as response:
+                if response.status_code != 206:
+                    raise RuntimeError(
+                        f"Unexpected status {response.status_code} for {url}"
+                    )
+                for chunk in response.iter_content(1 << 20):
+                    data = decompressor.decompress(chunk)
+                    # multi-member gzip: start a new decompressor on the next member
+                    while decompressor.eof and decompressor.unused_data:
+                        rest = decompressor.unused_data
+                        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        data += decompressor.decompress(rest)
+                    offset += len(chunk)
+                    retries = 0
+                    buffer += data
+                    *lines, buffer = buffer.split(b"\n")
+                    for line in lines:
+                        if line.strip():
+                            yield json.loads(line)
+            break
+        except requests.RequestException as e:
+            retries += 1
+            if retries > max_retries:
+                raise
+            print(f"Connection lost at byte {offset} ({e}), retrying in {retry_delay}s")
+            time.sleep(retry_delay)
+    if buffer.strip():
+        yield json.loads(buffer)
+
+
+class StreamingProductDataset:
+    """Same interface as openfoodfacts.ProductDataset (iterate over the products),
+    but streams the JSONL dump instead of downloading it: no disk space needed
+    (the OFF dump doesn't fit on the server disk)."""
+
+    def __init__(self, flavor: Flavor = Flavor.off, obsolete: bool = False):
+        self.url = get_dump_url(flavor, obsolete=obsolete)
+
+    def __iter__(self) -> Iterator[JSONType]:
+        return stream_jsonl(self.url)
+
+
 def import_product_db(
     flavor: Flavor = Flavor.off,
     obsolete: bool = False,
     force_update: bool = False,
     batch_size: int = 1000,
-) -> None:
+    stream: bool = False,
+) -> dict[str, int]:
     """Import from DB JSONL dump to create/update product table.
 
     :param flavor: the flavor of the dataset to import (OFF, OBF, OPFF, OPF)
@@ -438,15 +515,23 @@ def import_product_db(
     :param force_update: whether to force update products even if they have not been modified since (but have at least one of OFF_CREATE_FIELDS to be updated)  # noqa
     :param batch_size: the number of products to create/update in a single
       transaction, defaults to 1000
+    :param stream: whether to stream the dump instead of downloading it first
+      (no disk space needed), defaults to False
+    :return: the number of products added & updated
     """
-    print(f"Launching import_product_db (flavor={flavor}, obsolete={obsolete})")
-    dataset = ProductDataset(
-        flavor=flavor,
-        dataset_type=DatasetType.jsonl,
-        force_download=True,
-        download_newer=True,
-        obsolete=obsolete,
+    print(
+        f"Launching import_product_db (flavor={flavor}, obsolete={obsolete}, stream={stream})"  # noqa
     )
+    if stream:
+        dataset = StreamingProductDataset(flavor=flavor, obsolete=obsolete)
+    else:
+        dataset = ProductDataset(
+            flavor=flavor,
+            dataset_type=DatasetType.jsonl,
+            force_download=True,
+            download_newer=True,
+            obsolete=obsolete,
+        )
 
     added_count = 0
     updated_count = 0
@@ -460,6 +545,7 @@ def import_product_db(
         print(f"Products: {added_count} added, {updated_count} updated")
 
     print(f"Products: {added_count} added, {updated_count} updated. Done!")
+    return {"added": added_count, "updated": updated_count}
 
 
 def barcode_is_valid(barcode: str) -> bool:
