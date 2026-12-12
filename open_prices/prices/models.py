@@ -29,6 +29,19 @@ from open_prices.proofs.models import Proof
 from open_prices.users.models import User
 
 
+def stats_aggregates(prefix: str = "", filter: Q | None = None) -> dict:
+    return {
+        f"{prefix}price__count": Count("pk", filter=filter),
+        f"{prefix}price__min": Min("price", filter=filter),
+        f"{prefix}price__max": Max("price", filter=filter),
+        f"{prefix}price__avg": Cast(
+            Avg("price", filter=filter),
+            output_field=models.DecimalField(max_digits=10, decimal_places=2),
+        ),
+        f"{prefix}proof__count": Count("proof_id", distinct=True, filter=filter),
+    }
+
+
 class PriceQuerySet(models.QuerySet):
     def has_discount(self):
         return self.filter(price_is_discounted=True)
@@ -87,15 +100,23 @@ class PriceQuerySet(models.QuerySet):
         )["price__avg"]
 
     def calculate_stats(self):
-        return self.aggregate(
-            price__count=Count("pk"),
-            price__min=Min("price"),
-            price__max=Max("price"),
-            price__avg=Cast(
-                Avg("price"),
-                output_field=models.DecimalField(max_digits=10, decimal_places=2),
-            ),
+        return self.aggregate(**stats_aggregates())
+
+    def calculate_stats_with_period(self, since):
+        """
+        All-time stats, plus the same stats for prices dated since `since`
+        (under the 'last_30_days' key), in a single query
+        """
+        prefix = "recent__"
+        stats = self.aggregate(
+            **stats_aggregates(),
+            **stats_aggregates(prefix=prefix, filter=Q(date__gte=since)),
         )
+        recent_keys = [key for key in stats if key.startswith(prefix)]
+        stats["last_30_days"] = {
+            key.removeprefix(prefix): stats.pop(key) for key in recent_keys
+        }
+        return stats
 
     def calculate_field_distinct_count(self, field_name: str):
         return (
