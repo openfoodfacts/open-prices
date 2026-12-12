@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.core import management
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.test import TestCase
 
 from open_prices.locations import constants as location_constants
@@ -532,3 +533,11 @@ class LocationPropertyTest(TestCase):
         )
         # nothing to update anymore
         self.assertEqual(Location.update_task(), 0)
+
+
+class UpdateLocationCountsCommandTest(TestCase):
+    def test_update_location_counts(self):
+        with patch.object(Location, "update_task", return_value=2) as mock_update_task:
+            result = call_command("update_location_counts")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "2 locations updated")

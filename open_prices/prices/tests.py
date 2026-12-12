@@ -1,6 +1,7 @@
 import datetime
 import json
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
@@ -1232,7 +1233,18 @@ class PriceModelUpdateCategoryTagTest(TestCase):
 
     def test_update_task_classmethod(self):
         self.assertEqual(Price.objects.count(), 3)
-        Price.update_task()
+        category_tags = dict(Price.objects.values_list("id", "category_tag"))
+        updated_count = Price.update_task()
+        self.assertEqual(
+            updated_count,
+            sum(
+                category_tags[price_id] != category_tag
+                for price_id, category_tag in Price.objects.values_list(
+                    "id", "category_tag"
+                )
+            ),
+        )
+        self.assertGreater(updated_count, 0)
         # the two kiwi prices now share the current canonical category tag
         self.assertEqual(Price.objects.filter(category_tag="en:kiwifruits").count(), 2)
         # the mandarin price was independently normalized to its own
@@ -1571,3 +1583,11 @@ class TestOutlierDetection(TestCase):
             find_outliers(target_date=datetime.date.fromisoformat("2026-07-06"))
         )
         self.assertEqual(len(outliers), 0)
+
+
+class UpdatePriceCategoryTagsCommandTest(TestCase):
+    def test_update_price_category_tags(self):
+        with patch.object(Price, "update_task", return_value=2) as mock_update_task:
+            result = call_command("update_price_category_tags")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "2 prices updated")
