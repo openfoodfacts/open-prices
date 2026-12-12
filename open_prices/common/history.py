@@ -1,6 +1,5 @@
 from itertools import pairwise
 
-from django.core.management import call_command
 from rest_framework import serializers
 
 HISTORY_FIELDS = [
@@ -41,26 +40,6 @@ def history_user_setter(instance, user_id):
     https://django-simple-history.readthedocs.io/en/stable/user_tracking.html#manually-track-user-model
     """
     instance.history_user_id = user_id
-
-
-def history_clean_duplicate_command():
-    """
-    Management command to clean duplicate history entries.
-    https://django-simple-history.readthedocs.io/en/stable/utils.html#clean-duplicate-history
-    Why? A historical record is created on every save even if 0 fields changed.
-    --auto: run on all models with HistoricalRecords
-    --minutes: how far back in history searching for duplicates
-    --verbosity 0: no output
-    """
-    two_days_in_minutes = 2 * 24 * 60
-    call_command(
-        "clean_duplicate_history",
-        "--auto",
-        "--minutes",
-        f"{two_days_in_minutes}",
-        "--verbosity",
-        "0",
-    )
 
 
 def build_instance_history_list(instance):
