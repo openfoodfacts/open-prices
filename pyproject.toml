@@ -19,7 +19,7 @@ dependencies = [
   "django-solo==2.8.0",
   "djangorestframework==3.18.3",
   "drf-spectacular==0.30.0",
-  "google-genai>=1.56.0,<1.57.0",
+  "google-genai>=1.56.0,<3.9.0",
   "gunicorn>=23.0.0,<24.0.0",
   "ipython>=9.6.0,<10.0.0",
   "openfoodfacts[ml,redis]>=5.1.0,<6.0",
