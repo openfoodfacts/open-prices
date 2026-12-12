@@ -3,13 +3,11 @@ import logging
 from django.conf import settings
 from django_q.models import Schedule
 from django_q.tasks import schedule
-from openfoodfacts import Flavor
 
 from open_prices.badges.models import Badge
 from open_prices.challenges.models import Challenge
 from open_prices.common.export_data import export_public_data
 from open_prices.common.history import history_clean_duplicate_command
-from open_prices.common.openfoodfacts import import_product_db
 from open_prices.locations.models import Location
 from open_prices.moderation import rules as moderation_rules
 from open_prices.moderation.rules import create_flags_from_price_outliers
@@ -20,37 +18,6 @@ from open_prices.stats.models import TotalStats
 from open_prices.users.models import User
 
 logger = logging.getLogger(__name__)
-
-
-def import_off_db_task():
-    if settings.ENABLE_IMPORT_OFF_DB_TASK is True:
-        import_product_db(flavor=Flavor.off)
-        import_product_db(flavor=Flavor.off, obsolete=True)
-
-
-def import_obf_db_task():
-    if settings.ENABLE_IMPORT_OBF_DB_TASK is True:
-        import_product_db(flavor=Flavor.obf)
-
-
-def import_opff_db_task():
-    if settings.ENABLE_IMPORT_OPFF_DB_TASK is True:
-        import_product_db(flavor=Flavor.opff)
-
-
-def import_opf_db_task():
-    if settings.ENABLE_IMPORT_OPF_DB_TASK is True:
-        import_product_db(flavor=Flavor.opf)
-
-
-def import_all_product_db_task():
-    """
-    Sync product database with Open Food Facts
-    """
-    import_off_db_task()
-    import_obf_db_task()
-    import_opff_db_task()
-    import_opf_db_task()
 
 
 def update_total_stats_task():
@@ -129,10 +96,6 @@ def create_flags_from_price_outliers_and_update_view():
 
 CRON_SCHEDULES = {
     # daily
-    "import_obf_db_task": ("0 15 * * *", {}),
-    "import_opff_db_task": ("10 15 * * *", {}),
-    "import_opf_db_task": ("20 15 * * *", {}),
-    "import_off_db_task": ("30 15 * * *", {}),
     "dump_db_task": ("0 23 * * *", {}),
     "create_flags_from_price_outliers_and_update_view": ("30 0 * * *", {}),
     "fix_proof_fields_task": ("0 1 * * *", {}),
@@ -153,42 +116,110 @@ CRON_SCHEDULES = {
 TASK_FUNC_PREFIX = "open_prices.common.tasks."
 
 
+def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
+    """
+    Management commands, scheduled with Django Q (run in the qcluster worker)
+    {schedule_name: (cron, [command_name, *command_options])}
+    (the tasks in CRON_SCHEDULES are being moved here, see #1705)
+    """
+    command_schedules: dict[str, tuple[str, list[str]]] = {}
+    # daily imports of the OxF dumps: disabled in production (the products are
+    # kept in sync with the Redis stream, see run_update_listener)
+    if settings.ENABLE_IMPORT_OBF_DB_TASK:
+        command_schedules["import_product_db_obf"] = (
+            "0 15 * * *",
+            ["import_product_db", "--flavor=obf"],
+        )
+    if settings.ENABLE_IMPORT_OPFF_DB_TASK:
+        command_schedules["import_product_db_opff"] = (
+            "10 15 * * *",
+            ["import_product_db", "--flavor=opff"],
+        )
+    if settings.ENABLE_IMPORT_OPF_DB_TASK:
+        command_schedules["import_product_db_opf"] = (
+            "20 15 * * *",
+            ["import_product_db", "--flavor=opf"],
+        )
+    if settings.ENABLE_IMPORT_OFF_DB_TASK:
+        command_schedules["import_product_db_off"] = (
+            "30 15 * * *",
+            ["import_product_db", "--flavor=off"],
+        )
+        # after the OFF import (~1h, the task timeout is 2h)
+        command_schedules["import_product_db_off_obsolete"] = (
+            "30 17 * * *",
+            ["import_product_db", "--flavor=off", "--obsolete"],
+        )
+    return command_schedules
+
+
+# (not "django.core.management.call_command": see run_scheduled_command)
+COMMAND_FUNC = "open_prices.common.commands.run_scheduled_command"
+
+
+def sync_schedule(name: str, func: str, cron: str, args=(), kwargs=None) -> None:
+    """
+    Create the Django Q (cron) schedule, or update its func, cron, args & kwargs
+    """
+    args = tuple(args)
+    kwargs = kwargs or {}
+    task_schedule = Schedule.objects.filter(name=name).first()
+    if not task_schedule:
+        schedule(
+            func,
+            *args,
+            name=name,
+            schedule_type=Schedule.CRON,
+            cron=cron,
+            # wait for the next cron run (instead of running it right away)
+            next_run=Schedule(
+                schedule_type=Schedule.CRON, cron=cron
+            ).calculate_next_run(),
+            **kwargs,
+        )
+        print(f"Task {name} scheduled with cron {cron}")
+    elif (
+        task_schedule.func != func
+        or task_schedule.schedule_type != Schedule.CRON
+        or task_schedule.cron != cron
+        or (task_schedule.args or str(())) != str(args)
+        or task_schedule.kwargs != str(kwargs)
+    ):
+        task_schedule.func = func
+        task_schedule.schedule_type = Schedule.CRON
+        task_schedule.cron = cron
+        task_schedule.args = str(args)
+        task_schedule.kwargs = str(kwargs)
+        task_schedule.next_run = task_schedule.calculate_next_run()
+        task_schedule.save()
+        print(f"Task {name} rescheduled with cron {cron}")
+
+
 def sync_task_schedules():
     """
-    Sync the Django Q schedules with CRON_SCHEDULES:
+    Sync the Django Q schedules with CRON_SCHEDULES & get_command_schedules():
     - create missing schedules
-    - update the func, cron & options of existing schedules
-    - delete schedules of tasks that were removed or renamed
+    - update the func, cron, args & options of existing schedules
+    - delete schedules of tasks & commands that were removed or renamed
     """
     for task_name, (task_cron, q_options) in CRON_SCHEDULES.items():
-        task_func = f"{TASK_FUNC_PREFIX}{task_name}"
-        task_schedule = Schedule.objects.filter(name=task_name).first()
-        if not task_schedule:
-            schedule(
-                task_func,
-                name=task_name,
-                schedule_type=Schedule.CRON,
-                cron=task_cron,
-                **q_options,
-            )
-            print(f"Task {task_name} scheduled with cron {task_cron}")
-        elif (
-            task_schedule.func != task_func
-            or task_schedule.schedule_type != Schedule.CRON
-            or task_schedule.cron != task_cron
-            or task_schedule.kwargs != str(q_options)
-        ):
-            task_schedule.func = task_func
-            task_schedule.schedule_type = Schedule.CRON
-            task_schedule.cron = task_cron
-            task_schedule.kwargs = q_options
-            task_schedule.next_run = task_schedule.calculate_next_run()
-            task_schedule.save()
-            print(f"Task {task_name} rescheduled with cron {task_cron}")
+        sync_schedule(
+            task_name, f"{TASK_FUNC_PREFIX}{task_name}", task_cron, kwargs=q_options
+        )
+
+    command_schedules = get_command_schedules()
+    for schedule_name, (schedule_cron, command_args) in command_schedules.items():
+        sync_schedule(schedule_name, COMMAND_FUNC, schedule_cron, args=command_args)
 
     for task_schedule in Schedule.objects.filter(
         func__startswith=TASK_FUNC_PREFIX
     ).exclude(name__in=CRON_SCHEDULES.keys()):
+        task_schedule.delete()
+        print(f"Task {task_schedule.name} unscheduled")
+
+    for task_schedule in Schedule.objects.filter(func=COMMAND_FUNC).exclude(
+        name__in=command_schedules.keys()
+    ):
         task_schedule.delete()
         print(f"Task {task_schedule.name} unscheduled")
 
