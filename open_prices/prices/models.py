@@ -375,11 +375,14 @@ class Price(models.Model):
         """
         - Update category_tag to the current canonical taxonomy id, in case
           it was renamed upstream since the price was created (see #1338)
+        Returns the number of prices updated
         """
-        for price in cls.objects.has_type_category():
-            price.update_category_tag()
+        return sum(
+            price.update_category_tag() for price in cls.objects.has_type_category()
+        )
 
-    def update_category_tag(self):
+    def update_category_tag(self) -> bool:
+        """Returns True if the category_tag was updated"""
         normalized_category_tag = openfoodfacts.normalize_taxonomized_tags(
             "category", [self.category_tag]
         )[0]
@@ -387,6 +390,8 @@ class Price(models.Model):
             self.category_tag = normalized_category_tag
             self._change_reason = "Price.update_category_tag() method"
             self.save(update_fields=["category_tag"])
+            return True
+        return False
 
     def set_tag(self, tag: str, save: bool = True):
         if tag not in self.tags:

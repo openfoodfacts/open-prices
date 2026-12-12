@@ -69,7 +69,7 @@ class ProductQuerySet(CountsQuerySetMixin, ApproximateCountQuerySet):
         Also include products with a non-zero count, to reset the counts
         of products whose prices were all deleted.
 
-        Usage: open_prices/common/tasks.py:update_product_counts_task
+        Usage: update_product_counts command
         """
         from open_prices.prices.models import Price
 
