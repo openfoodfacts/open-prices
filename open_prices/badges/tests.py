@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from django.core.management import call_command
 from django.db import IntegrityError
 from django.test import TestCase
 
@@ -5,6 +8,7 @@ from open_prices.badges import constants as badge_constants
 from open_prices.badges.factories import BadgeFactory
 from open_prices.badges.models import Badge, UserBadge
 from open_prices.users.factories import UserFactory
+from open_prices.users.models import User
 
 
 class BadgeModelSaveTest(TestCase):
@@ -32,7 +36,7 @@ class BadgeQuerySetTest(TestCase):
         UserFactory(price_count=0)
         UserFactory(price_count=10)
 
-        Badge.update_task()
+        self.assertEqual(Badge.update_task(), 1)  # 1 badge given
 
         self.assertEqual(Badge.objects.count(), 2)
         self.assertEqual(Badge.objects.has_users().count(), 1)
@@ -153,3 +157,17 @@ class BadgePropertyTest(TestCase):
             UserBadge.objects.get(user=self.user, badge=self.badge).achieved_at,
             user_badge_achieved_at,
         )
+
+
+class UpdateBadgesCommandTest(TestCase):
+    def test_update_badges(self):
+        with (
+            patch.object(
+                Badge, "update_task", return_value=2
+            ) as mock_badge_update_task,
+            patch.object(User, "update_badge_count_task") as mock_user_update_task,
+        ):
+            result = call_command("update_badges")
+        mock_badge_update_task.assert_called_once_with()
+        mock_user_update_task.assert_called_once_with()
+        self.assertEqual(result, "2 badges given")
