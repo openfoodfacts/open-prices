@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 from open_prices.common import utils
 from open_prices.prices import constants as price_constants
 from open_prices.prices.models import Price
+from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
 
 logger = logging.getLogger(__name__)
@@ -276,9 +277,9 @@ def select_proof_image_dir(images_dir: Path, max_images_per_dir: int = 1_000) ->
     return current_dir
 
 
-def cleanup_price_tag_prediction_barcode(barcode: str) -> str:
+def cleanup_price_tag_prediction_barcode(barcode: str | None) -> str | None:
     # Carrefour price_tag barcodes: 214626/5410769800530/051
-    if barcode.count("/") == 2:
+    if barcode and barcode.count("/") == 2:
         return barcode.split("/")[1]
     return barcode
 
@@ -316,26 +317,73 @@ def match_category_price_tag_with_category_price(
     )
 
 
-def match_price_tag_with_price(price_tag: PriceTag, price: Price) -> bool:
+PRICE_TAG_MATCH_TYPE_PRODUCT = "product"  # barcode + price
+PRICE_TAG_MATCH_TYPE_CATEGORY = "category"  # category_tag + price
+PRICE_TAG_MATCH_TYPE_PRICE_ONLY = "price_only"
+
+
+def match_proof_price_tags_with_prices(
+    proof: Proof, dry_run: bool = False
+) -> list[tuple[PriceTag, Price, str]]:
     """
-    Match only on price.
-    We make sure this price is unique in the proof to avoid errors.
+    Match the proof's open price tags with its prices not linked to a price tag.
+    - open price tags: no status (not handled yet) and no price
+    - 1st pass: match on barcode + price, or category + price
+    - 2nd pass: match only on price, if it is unique among the proof's prices
+    and among the proof's price tag predictions (to avoid errors)
+    Everything is loaded once, then matched in memory.
+    Returns the list of matches: (price_tag, price, match_type).
     """
-    price_tag_prediction_price = price_tag.get_predicted_price()
-    proof_prices = list(
-        Price.objects.filter(proof_id=price_tag.proof_id).values_list(
-            "price", flat=True
-        )
-    )
-    proof_price_tag_prices = [
-        pt.get_predicted_price()
-        for pt in PriceTag.objects.filter(proof_id=price_tag.proof_id)
+    prices = list(proof.prices.order_by("id"))
+    price_tags = list(proof.price_tags.prefetch_related("predictions").order_by("id"))
+    linked_price_ids = {pt.price_id for pt in price_tags if pt.price_id}
+    open_prices = [p for p in prices if p.id not in linked_price_ids]
+    open_price_tags = [
+        pt for pt in price_tags if pt.status is None and pt.price_id is None
     ]
-    return (
-        utils.match_decimal_with_float(price.price, price_tag_prediction_price)
-        and proof_prices.count(price.price) == 1
-        and proof_price_tag_prices.count(price_tag_prediction_price) == 1
-    )
+    proof_prices = [p.price for p in prices]
+    proof_price_tag_prices = [pt.get_predicted_price() for pt in price_tags]
+
+    matches: list[tuple[PriceTag, Price, str]] = []
+
+    def add_match(price_tag: PriceTag, price: Price, match_type: str) -> None:
+        open_price_tags.remove(price_tag)
+        open_prices.remove(price)
+        matches.append((price_tag, price, match_type))
+
+    # 1st pass: barcode + price, or category + price
+    for price_tag in list(open_price_tags):
+        for price in open_prices:
+            if match_product_price_tag_with_product_price(price_tag, price):
+                add_match(price_tag, price, PRICE_TAG_MATCH_TYPE_PRODUCT)
+                break
+            if match_category_price_tag_with_category_price(price_tag, price):
+                add_match(price_tag, price, PRICE_TAG_MATCH_TYPE_CATEGORY)
+                break
+
+    # 2nd pass: price only (must be unique on both sides)
+    for price_tag in list(open_price_tags):
+        price_tag_prediction_price = price_tag.get_predicted_price()
+        if (
+            price_tag_prediction_price is None
+            or proof_price_tag_prices.count(price_tag_prediction_price) != 1
+        ):
+            continue
+        for price in open_prices:
+            if (
+                utils.match_decimal_with_float(price.price, price_tag_prediction_price)
+                and proof_prices.count(price.price) == 1
+            ):
+                add_match(price_tag, price, PRICE_TAG_MATCH_TYPE_PRICE_ONLY)
+                break
+
+    if not dry_run:
+        for price_tag, price, _ in matches:
+            price_tag.price = price
+            price_tag.status = proof_constants.PriceTagStatus.linked_to_price
+            price_tag.save(update_fields=["price", "status", "updated"])
+
+    return matches
 
 
 def match_receipt_item_with_price(receipt_item: ReceiptItem, price: Price) -> bool:

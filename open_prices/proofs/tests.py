@@ -93,8 +93,8 @@ from open_prices.proofs.utils import (
     crop_image,
     generate_image_thumbnail_cv2,
     match_category_price_tag_with_category_price,
-    match_price_tag_with_price,
     match_product_price_tag_with_product_price,
+    match_proof_price_tags_with_prices,
     match_receipt_item_with_price,
     open_proof_image_cv2,
     save_anonymized_receipt,
@@ -2091,20 +2091,40 @@ class PriceTagMatchingUtilsTest(TestCase):
             )
         )
 
-    def test_match_price_tag_with_price(self):
-        self.assertTrue(
-            match_price_tag_with_price(self.price_tag_product, self.price_product)
+    def test_match_proof_price_tags_with_prices(self):
+        # dry run: matches are returned, but not saved
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertEqual(
+            [(pt.id, p.id, match_type) for pt, p, match_type in matches],
+            [
+                (self.price_tag_product.id, self.price_product.id, "product"),
+                (self.price_tag_category.id, self.price_category.id, "category"),
+            ],
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_product, self.price_category)
+        self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 0)
+        # real run
+        match_proof_price_tags_with_prices(self.proof)
+        self.price_tag_product.refresh_from_db()
+        self.assertEqual(self.price_tag_product.price_id, self.price_product.id)
+        self.assertEqual(
+            self.price_tag_product.status,
+            proof_constants.PriceTagStatus.linked_to_price,
         )
-        self.assertTrue(
-            match_price_tag_with_price(self.price_tag_category, self.price_category)
+        self.price_tag_category.refresh_from_db()
+        self.assertEqual(self.price_tag_category.price_id, self.price_category.id)
+        # nothing left to match
+        self.assertEqual(match_proof_price_tags_with_prices(self.proof), [])
+
+    def test_match_proof_price_tags_with_prices_price_only(self):
+        # wrong barcode prediction: fallback on the price (unique in the proof)
+        PriceTagPrediction.objects.filter(price_tag=self.price_tag_product).update(
+            data={"selected_price": {"price": 1.5}, "barcode": "0123456789999"}
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_category, self.price_product)
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertIn(
+            (self.price_tag_product, self.price_product, "price_only"), matches
         )
-        # add extra prices with the same price
+        # same price twice in the proof: no price-only match
         PriceFactory(
             type=price_constants.TYPE_PRODUCT,
             product_code="0123456789101",
@@ -2112,20 +2132,39 @@ class PriceTagMatchingUtilsTest(TestCase):
             proof=self.proof,
             location=self.proof.location,
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_product, self.price_product)
-        )
-        PriceFactory(
-            type=price_constants.TYPE_CATEGORY,
-            category_tag="en:apples",
-            price=2.5,
-            price_per=price_constants.PRICE_PER_KILOGRAM,
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertEqual([match_type for _, _, match_type in matches], ["category"])
+
+    def test_match_proof_price_tags_with_prices_skip_handled(self):
+        # price tag already handled by a user (ex: deleted): skipped
+        self.price_tag_product.status = proof_constants.PriceTagStatus.deleted
+        self.price_tag_product.save()
+        # price already linked to another price tag: skipped
+        PriceTagFactory(
+            bounding_box=[0.3, 0.3, 0.4, 0.4],
             proof=self.proof,
-            location=self.proof.location,
+            price=self.price_category,
+            status=proof_constants.PriceTagStatus.linked_to_price,
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_category, self.price_category)
+        self.assertEqual(
+            match_proof_price_tags_with_prices(self.proof, dry_run=True), []
         )
+
+    def test_match_proof_price_tags_with_prices_without_prediction(self):
+        # price tag without extraction prediction (no barcode): no crash
+        PriceTagFactory(bounding_box=[0.3, 0.3, 0.4, 0.4], proof=self.proof)
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertEqual(len(matches), 2)
+
+    def test_match_price_tags_with_existing_prices_command(self):
+        management.call_command(
+            "match_price_tags_with_existing_prices", "--dry-run", stdout=io.StringIO()
+        )
+        self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 0)
+        management.call_command(
+            "match_price_tags_with_existing_prices", stdout=io.StringIO()
+        )
+        self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 2)
 
 
 class GetProductCodesFromExistingPricesTest(TestCase):
