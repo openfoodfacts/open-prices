@@ -1,40 +1,10 @@
-import logging
-
 from django.conf import settings
+from django.db.models import Q
 from django_q.models import Schedule
 from django_q.tasks import schedule
 
-from open_prices.badges.models import Badge
-from open_prices.challenges.models import Challenge
-from open_prices.common.export_data import export_public_data
-from open_prices.users.models import User
-
-logger = logging.getLogger(__name__)
-
-
-def update_challenge_task():
-    Challenge.update_task()
-
-
-def update_badge_task():
-    Badge.update_task()
-    User.update_badge_count_task()
-
-
-def dump_db_task():
-    """
-    Dump the database as JSONL files to the data directory
-    """
-    export_public_data()
-
-
-CRON_SCHEDULES = {
-    # daily
-    "dump_db_task": ("0 23 * * *", {}),
-    "update_challenge_task": ("30 1 * * *", {}),
-    "update_badge_task": ("5 2 * * *", {}),
-}
-
+# the former scheduled tasks (functions of this module), replaced by commands (#1705):
+# their schedules are deleted by sync_task_schedules()
 TASK_FUNC_PREFIX = "open_prices.common.tasks."
 
 
@@ -42,7 +12,6 @@ def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
     """
     Management commands, scheduled with Django Q (run in the qcluster worker)
     {schedule_name: (cron, [command_name, *command_options])}
-    (the tasks in CRON_SCHEDULES are being moved here, see #1705)
     """
     command_schedules = {
         # daily
@@ -63,8 +32,11 @@ def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
                 "--verbosity=0",
             ],
         ),
+        "update_challenges": ("30 1 * * *", ["update_challenges"]),
         "update_user_counts": ("0 2 * * *", ["update_user_counts"]),
+        "update_badges": ("5 2 * * *", ["update_badges"]),
         "update_total_stats": ("10 2 * * *", ["update_total_stats"]),
+        "export_public_data": ("0 23 * * *", ["export_public_data"]),
         # every start of the week
         "update_price_category_tags": ("15 2 * * 1", ["update_price_category_tags"]),
         "update_location_counts": ("20 2 * * 1", ["update_location_counts"]),
@@ -106,16 +78,16 @@ def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
 COMMAND_FUNC = "open_prices.common.commands.run_scheduled_command"
 
 
-def sync_schedule(name: str, func: str, cron: str, args=(), kwargs=None) -> None:
+def sync_schedule(name: str, cron: str, command_args: list[str]) -> None:
     """
-    Create the Django Q (cron) schedule, or update its func, cron, args & kwargs
+    Create the Django Q (cron) schedule of a command,
+    or update its func, cron & args
     """
-    args = tuple(args)
-    kwargs = kwargs or {}
-    task_schedule = Schedule.objects.filter(name=name).first()
-    if not task_schedule:
+    args = tuple(command_args)
+    command_schedule = Schedule.objects.filter(name=name).first()
+    if not command_schedule:
         schedule(
-            func,
+            COMMAND_FUNC,
             *args,
             name=name,
             schedule_type=Schedule.CRON,
@@ -124,51 +96,40 @@ def sync_schedule(name: str, func: str, cron: str, args=(), kwargs=None) -> None
             next_run=Schedule(
                 schedule_type=Schedule.CRON, cron=cron
             ).calculate_next_run(),
-            **kwargs,
         )
         print(f"Task {name} scheduled with cron {cron}")
     elif (
-        task_schedule.func != func
-        or task_schedule.schedule_type != Schedule.CRON
-        or task_schedule.cron != cron
-        or (task_schedule.args or str(())) != str(args)
-        or task_schedule.kwargs != str(kwargs)
+        command_schedule.func != COMMAND_FUNC
+        or command_schedule.schedule_type != Schedule.CRON
+        or command_schedule.cron != cron
+        or command_schedule.args != str(args)
+        or command_schedule.kwargs not in (None, "", str({}))
     ):
-        task_schedule.func = func
-        task_schedule.schedule_type = Schedule.CRON
-        task_schedule.cron = cron
-        task_schedule.args = str(args)
-        task_schedule.kwargs = str(kwargs)
-        task_schedule.next_run = task_schedule.calculate_next_run()
-        task_schedule.save()
+        command_schedule.func = COMMAND_FUNC
+        command_schedule.schedule_type = Schedule.CRON
+        command_schedule.cron = cron
+        command_schedule.args = str(args)
+        command_schedule.kwargs = str({})
+        command_schedule.next_run = command_schedule.calculate_next_run()
+        command_schedule.save()
         print(f"Task {name} rescheduled with cron {cron}")
 
 
 def sync_task_schedules():
     """
-    Sync the Django Q schedules with CRON_SCHEDULES & get_command_schedules():
+    Sync the Django Q schedules with get_command_schedules():
     - create missing schedules
-    - update the func, cron, args & options of existing schedules
-    - delete schedules of tasks & commands that were removed or renamed
+    - update the func, cron & args of existing schedules
+    - delete the schedules of the commands that were removed or renamed
+      (and of the former tasks)
     """
-    for task_name, (task_cron, q_options) in CRON_SCHEDULES.items():
-        sync_schedule(
-            task_name, f"{TASK_FUNC_PREFIX}{task_name}", task_cron, kwargs=q_options
-        )
-
     command_schedules = get_command_schedules()
     for schedule_name, (schedule_cron, command_args) in command_schedules.items():
-        sync_schedule(schedule_name, COMMAND_FUNC, schedule_cron, args=command_args)
+        sync_schedule(schedule_name, schedule_cron, command_args)
 
     for task_schedule in Schedule.objects.filter(
-        func__startswith=TASK_FUNC_PREFIX
-    ).exclude(name__in=CRON_SCHEDULES.keys()):
-        task_schedule.delete()
-        print(f"Task {task_schedule.name} unscheduled")
-
-    for task_schedule in Schedule.objects.filter(func=COMMAND_FUNC).exclude(
-        name__in=command_schedules.keys()
-    ):
+        Q(func=COMMAND_FUNC) | Q(func__startswith=TASK_FUNC_PREFIX)
+    ).exclude(func=COMMAND_FUNC, name__in=command_schedules.keys()):
         task_schedule.delete()
         print(f"Task {task_schedule.name} unscheduled")
 
