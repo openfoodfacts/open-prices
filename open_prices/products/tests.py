@@ -728,3 +728,11 @@ class ImportProductDbCommandTest(TestCase):
             call_command("import_product_db", "--flavor=opf", "--vacuum")
         cursor = mock_connection.cursor.return_value.__enter__.return_value
         cursor.execute.assert_called_once_with("VACUUM ANALYZE products")
+
+
+class UpdateProductCountsCommandTest(TestCase):
+    def test_update_product_counts(self):
+        with patch.object(Product, "update_task", return_value=3) as mock_update_task:
+            result = call_command("update_product_counts")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "3 products updated")

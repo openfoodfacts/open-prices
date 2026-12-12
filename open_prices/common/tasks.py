@@ -8,36 +8,13 @@ from open_prices.badges.models import Badge
 from open_prices.challenges.models import Challenge
 from open_prices.common.export_data import export_public_data
 from open_prices.common.history import history_clean_duplicate_command
-from open_prices.locations.models import Location
 from open_prices.moderation import rules as moderation_rules
 from open_prices.moderation.rules import create_flags_from_price_outliers
-from open_prices.prices.models import Price, PriceStatistics5y
-from open_prices.products.models import Product
+from open_prices.prices.models import PriceStatistics5y
 from open_prices.proofs.models import Proof
-from open_prices.stats.models import TotalStats
 from open_prices.users.models import User
 
 logger = logging.getLogger(__name__)
-
-
-def update_total_stats_task():
-    TotalStats.update_task()
-
-
-def update_product_counts_task():
-    Product.update_task()
-
-
-def update_user_counts_task():
-    User.update_task()
-
-
-def update_location_counts_task():
-    Location.update_task()
-
-
-def update_price_category_tag_task():
-    Price.update_task()
 
 
 def update_challenge_task():
@@ -102,13 +79,7 @@ CRON_SCHEDULES = {
     "moderation_tasks": ("10 1 * * *", {}),
     "history_cleanup_task": ("20 1 * * *", {}),
     "update_challenge_task": ("30 1 * * *", {}),
-    "update_user_counts_task": ("0 2 * * *", {}),
     "update_badge_task": ("5 2 * * *", {}),
-    "update_total_stats_task": ("10 2 * * *", {}),
-    # every start of the week
-    "update_price_category_tag_task": ("15 2 * * 1", {}),
-    "update_location_counts_task": ("20 2 * * 1", {}),
-    "update_product_counts_task": ("30 2 * * 1", {}),
     # every 5 minutes
     "proof_draft_cleanup_task": ("*/5 * * * *", {}),
 }
@@ -122,7 +93,15 @@ def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
     {schedule_name: (cron, [command_name, *command_options])}
     (the tasks in CRON_SCHEDULES are being moved here, see #1705)
     """
-    command_schedules: dict[str, tuple[str, list[str]]] = {}
+    command_schedules = {
+        # daily
+        "update_user_counts": ("0 2 * * *", ["update_user_counts"]),
+        "update_total_stats": ("10 2 * * *", ["update_total_stats"]),
+        # every start of the week
+        "update_price_category_tags": ("15 2 * * 1", ["update_price_category_tags"]),
+        "update_location_counts": ("20 2 * * 1", ["update_location_counts"]),
+        "update_product_counts": ("30 2 * * 1", ["update_product_counts"]),
+    }
     # daily imports of the OxF dumps: disabled in production (the products are
     # kept in sync with the Redis stream, see run_update_listener)
     if settings.ENABLE_IMPORT_OBF_DB_TASK:

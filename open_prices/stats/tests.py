@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.management import call_command
 from django.db import IntegrityError
 from django.test import TestCase
 
@@ -262,3 +263,14 @@ class TotalStatsTest(TestCase):
         self.assertEqual(self.total_stats.product_created_source_obf_count, 0)
         self.assertEqual(self.total_stats.product_created_source_opff_count, 0)
         self.assertEqual(self.total_stats.product_created_source_opf_count, 0)
+
+
+class UpdateTotalStatsCommandTest(TestCase):
+    def test_update_total_stats(self):
+        PriceFactory()
+        total_stats = TotalStats.get_solo()
+        self.assertEqual(total_stats.price_count, 0)
+        result = call_command("update_total_stats")
+        total_stats.refresh_from_db()
+        self.assertEqual(total_stats.price_count, 1)
+        self.assertTrue(result.startswith("Total stats updated: 1 prices, "))

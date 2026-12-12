@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from django.core.management import call_command
 from django.test import TestCase
 
 from open_prices.badges import constants as badge_constants
@@ -216,7 +219,8 @@ class UserPropertyTest(TestCase):
         # wrong counts
         User.objects.update(**{field: 99 for field in User.COUNT_FIELDS})
         # update_task() should fix all counts (except badge_count)
-        User.update_task()
+        updated_count, _ = User.update_task()
+        self.assertEqual(updated_count, User.objects.count())
         expected_counts = {
             self.user_1.user_id: {
                 "price_count": 3,
@@ -307,3 +311,11 @@ class UserPropertyTest(TestCase):
         User.update_badge_count_task()
         self.user_1.refresh_from_db()
         self.assertEqual(self.user_1.badge_count, 1)
+
+
+class UpdateUserCountsCommandTest(TestCase):
+    def test_update_user_counts(self):
+        with patch.object(User, "update_task", return_value=(3, 1)) as mock_update_task:
+            result = call_command("update_user_counts")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "3 users updated (1 challenge counts)")
