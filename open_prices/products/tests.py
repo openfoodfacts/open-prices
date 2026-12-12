@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, call, patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.management import CommandError, call_command
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from openfoodfacts import APIVersion, Flavor
@@ -956,3 +957,76 @@ class TestProductModel(TestCase):
             )
         )
         self.assertEqual(len(results), 11)
+
+
+@patch(
+    "open_prices.products.management.commands.import_product_db.import_product_db",
+    return_value={"added": 1, "updated": 2},
+)
+class ImportProductDbCommandTest(TestCase):
+    def test_import_product_db_default(self, mock_import_product_db):
+        call_command("import_product_db")
+        mock_import_product_db.assert_called_once_with(
+            flavor=Flavor.off,
+            obsolete=False,
+            force_update=False,
+            batch_size=1000,
+            stream=True,
+        )
+
+    def test_import_product_db_options(self, mock_import_product_db):
+        call_command(
+            "import_product_db",
+            "--flavor=off",
+            "--obsolete",
+            "--force-update",
+            "--batch-size=10",
+            "--download",
+        )
+        mock_import_product_db.assert_called_once_with(
+            flavor=Flavor.off,
+            obsolete=True,
+            force_update=True,
+            batch_size=10,
+            stream=False,
+        )
+
+    def test_import_product_db_all(self, mock_import_product_db):
+        call_command("import_product_db", "--flavor=all", "--force-update")
+        self.assertEqual(
+            mock_import_product_db.call_args_list,
+            [
+                call(
+                    flavor=flavor,
+                    obsolete=obsolete,
+                    force_update=True,
+                    batch_size=1000,
+                    stream=True,
+                )
+                for flavor, obsolete in [
+                    (Flavor.opff, False),
+                    (Flavor.obf, False),
+                    (Flavor.opf, False),
+                    (Flavor.off, False),
+                    (Flavor.off, True),
+                ]
+            ],
+        )
+
+    def test_import_product_db_invalid_options(self, mock_import_product_db):
+        with self.assertRaises(CommandError):
+            call_command("import_product_db", "--flavor=opff", "--obsolete")
+        with self.assertRaises(CommandError):
+            call_command("import_product_db", "--batch-size=0")
+        with self.assertRaises(CommandError):
+            call_command("import_product_db", "--flavor=off-pro")
+        mock_import_product_db.assert_not_called()
+
+    def test_import_product_db_vacuum(self, mock_import_product_db):
+        # VACUUM can't run inside a transaction block (the TestCase one)
+        with patch(
+            "open_prices.products.management.commands.import_product_db.connection"
+        ) as mock_connection:
+            call_command("import_product_db", "--flavor=opf", "--vacuum")
+        cursor = mock_connection.cursor.return_value.__enter__.return_value
+        cursor.execute.assert_called_once_with("VACUUM ANALYZE products")

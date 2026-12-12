@@ -3,7 +3,7 @@ name = "open-prices"
 version = "0.1.0"
 description = "An open database of product prices"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "AGPL-3.0 licence" }
 authors = [{ name = "Open Food Facts", email = "contact@openfoodfacts.org" }]
 dependencies = [
@@ -52,7 +52,7 @@ dev = [
 ]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 88
 
 [tool.ruff.format]
@@ -80,7 +80,7 @@ exclude = [
 [tool.mypy]
 strict = true
 disable_error_code = ["no-untyped-call", "no-any-return"]
-python_version = "3.11"
+python_version = "3.12"
 plugins = [
   "pydantic.mypy"
 ]

@@ -187,6 +187,15 @@ STATIC_URL = "/static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 
+# Forms
+# https://docs.djangoproject.com/en/5.2/ref/settings/#forms-urlfield-assume-https
+# ------------------------------------------------------------------------------
+
+# Transitional setting: opt into Django 6.0's default (https) for URLField inputs without a scheme  # noqa
+# TODO: remove when upgrading to Django 6 (the setting is deprecated, see #1652)
+FORMS_URLFIELD_ASSUME_HTTPS = True
+
+
 # Security
 # ------------------------------------------------------------------------------
 
@@ -198,6 +207,10 @@ CORS_ALLOW_HEADERS = (
     *default_headers,
     "x-user-agent",
 )
+# Max request body size, excluding file uploads (JSON & form data).
+# Raised from Django's 2.5 MB default for the base64 images of /products/.../off-upload-image
+# https://docs.djangoproject.com/en/5.2/ref/settings/#data-upload-max-memory-size
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 # Pillow

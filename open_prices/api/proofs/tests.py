@@ -9,6 +9,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
@@ -516,6 +517,54 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"]["id"], location_online.id)
+
+    def test_proof_create_with_invalid_image(self):
+        # JPEG truncated in its body (valid header): only detected when decoding
+        jpeg_fp = BytesIO()
+        Image.effect_noise((200, 200), 50).convert("RGB").save(jpeg_fp, format="JPEG")
+        jpeg_content = jpeg_fp.getvalue()
+        for name, file_name, file_content, content_type in [
+            ("not an image", "proof.webp", b"not an image", "image/webp"),
+            (
+                "truncated image",
+                "proof.webp",
+                create_fake_image().read()[:20],
+                "image/webp",
+            ),
+            (
+                "half-truncated JPEG",
+                "proof.jpg",
+                jpeg_content[: len(jpeg_content) // 2],
+                "image/jpeg",
+            ),
+        ]:
+            with self.subTest(name):
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile(
+                            file_name, file_content, content_type=content_type
+                        ),
+                    },
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("file", response.data)
+        self.assertEqual(Proof.objects.count(), 0)
+        # valid image: OK
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": SimpleUploadedFile(
+                    "proof.webp",
+                    create_fake_image(color="white").read(),
+                    content_type="image/webp",
+                ),
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNotNone(response.data["image_thumb_path"])
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [

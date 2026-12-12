@@ -27,14 +27,14 @@ class PriceAdmin(SimpleHistoryAdmin):
     def product_with_link(self, price):
         if price.product:
             url = reverse("admin:products_product_change", args=[price.product_id])
-            return format_html(f'<a href="{url}">{price.product}</a>')
+            return format_html('<a href="{}">{}</a>', url, price.product)
 
     product_with_link.short_description = Price._meta.get_field("product").verbose_name
 
     def location_with_link(self, price):
         if price.location:
             url = reverse("admin:locations_location_change", args=[price.location_id])
-            return format_html(f'<a href="{url}">{price.location}</a>')
+            return format_html('<a href="{}">{}</a>', url, price.location)
 
     location_with_link.short_description = Price._meta.get_field(
         "location"
@@ -43,6 +43,6 @@ class PriceAdmin(SimpleHistoryAdmin):
     def proof_with_link(self, price):
         if price.proof:
             url = reverse("admin:proofs_proof_change", args=[price.proof_id])
-            return format_html(f'<a href="{url}">{price.proof}</a>')
+            return format_html('<a href="{}">{}</a>', url, price.proof)
 
     proof_with_link.short_description = Price._meta.get_field("proof").verbose_name
