@@ -602,47 +602,25 @@ class TaskSchedulesTest(TestCase):
         # imported at module level (the test database does not exist yet then)
         from open_prices.common.tasks import (
             COMMAND_FUNC,
-            CRON_SCHEDULES,
             get_command_schedules,
             sync_task_schedules,
         )
 
         Schedule.objects.all().delete()
-        # renamed (or removed) task
-        Schedule.objects.create(
-            name="challenge_tasks",
-            func="open_prices.common.tasks.challenge_tasks",
-            schedule_type=Schedule.CRON,
-            cron="30 1 * * *",
-        )
-        # task with an outdated cron
-        Schedule.objects.create(
-            name="dump_db_task",
-            func="open_prices.common.tasks.dump_db_task",
-            schedule_type=Schedule.CRON,
-            cron="40 2 * * *",
-        )
-        # task edited in the admin (wrong func & schedule type)
+        # former task (replaced by a command)
         Schedule.objects.create(
             name="update_badge_task",
-            func="open_prices.common.tasks.update_challenge_task",
-            schedule_type=Schedule.ONCE,
+            func="open_prices.common.tasks.update_badge_task",
+            schedule_type=Schedule.CRON,
             cron="5 2 * * *",
         )
-        # command edited in the admin (wrong cron)
+        # command with an outdated cron
         Schedule.objects.create(
             name="update_total_stats",
             func=COMMAND_FUNC,
             args="('update_total_stats',)",
             schedule_type=Schedule.CRON,
             cron="0 0 * * *",
-        )
-        # task converted to a command
-        Schedule.objects.create(
-            name="import_opf_db_task",
-            func="open_prices.common.tasks.import_opf_db_task",
-            schedule_type=Schedule.CRON,
-            cron="20 15 * * *",
         )
         # command with outdated args
         Schedule.objects.create(
@@ -651,6 +629,14 @@ class TaskSchedulesTest(TestCase):
             args="('import_product_db', '--flavor=opf', '--old-option')",
             schedule_type=Schedule.CRON,
             cron="20 15 * * *",
+        )
+        # command edited in the admin (wrong func & schedule type)
+        Schedule.objects.create(
+            name="update_badges",
+            func="open_prices.common.tasks.update_badge_task",
+            args="('update_badges',)",
+            schedule_type=Schedule.ONCE,
+            cron="5 2 * * *",
         )
         # removed command
         Schedule.objects.create(
@@ -676,23 +662,11 @@ class TaskSchedulesTest(TestCase):
             command_schedules = get_command_schedules()
             sync_task_schedules()
 
-        self.assertFalse(Schedule.objects.filter(name="challenge_tasks").exists())
-        self.assertFalse(Schedule.objects.filter(name="import_opf_db_task").exists())
+        self.assertFalse(Schedule.objects.filter(name="update_badge_task").exists())
         self.assertFalse(Schedule.objects.filter(name="removed_command").exists())
         self.assertTrue(Schedule.objects.filter(name="other_task").exists())
         self.assertTrue(Schedule.objects.filter(name="admin_command").exists())
-        self.assertEqual(
-            Schedule.objects.count(),
-            len(CRON_SCHEDULES) + len(command_schedules) + 2,
-        )
-        for task_name, (task_cron, q_options) in CRON_SCHEDULES.items():
-            task_schedule = Schedule.objects.get(name=task_name)
-            self.assertEqual(
-                task_schedule.func, f"open_prices.common.tasks.{task_name}"
-            )
-            self.assertEqual(task_schedule.schedule_type, Schedule.CRON)
-            self.assertEqual(task_schedule.cron, task_cron)
-            self.assertEqual(task_schedule.kwargs, str(q_options))
+        self.assertEqual(Schedule.objects.count(), len(command_schedules) + 2)
         self.assertIn("import_product_db_opf", command_schedules)
         for schedule_name, (schedule_cron, command_args) in command_schedules.items():
             command_schedule = Schedule.objects.get(name=schedule_name)

@@ -1,4 +1,7 @@
+from unittest.mock import patch
+
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.test import TestCase
 from freezegun import freeze_time
 
@@ -433,3 +436,11 @@ class ChallengePropertyTest(TestCase):
                 }
             ],
         )
+
+
+class UpdateChallengesCommandTest(TestCase):
+    def test_update_challenges(self):
+        with patch.object(Challenge, "update_task", return_value=3) as mock_update_task:
+            result = call_command("update_challenges")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "3 challenges updated")
