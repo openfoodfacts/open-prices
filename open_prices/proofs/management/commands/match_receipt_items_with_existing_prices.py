@@ -1,68 +1,84 @@
 from collections import Counter
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandParser
+from django.db.models import Exists, OuterRef, QuerySet
 
+from open_prices.prices.models import Price
 from open_prices.proofs.models import Proof, ReceiptItem
-from open_prices.proofs.utils import match_receipt_item_with_price
-
-proof_qs = (
-    Proof.objects.has_type_receipt()
-    .with_stats()
-    .filter(price_count_annotated__gt=0, receipt_item_count_annotated__gt=0)
-)
+from open_prices.proofs.utils import match_proof_receipt_items_with_prices
 
 
-def stats():
-    print("ReceiptItem:", ReceiptItem.objects.count())
-    print("Proof RECEIPT:", Proof.objects.has_type_receipt().count())
-    print("Proof RECEIPT with prices & receipt_items:", proof_qs.all().count())
-    print(
-        "ReceiptItem per status:",
-        Counter(ReceiptItem.objects.all().values_list("status", flat=True)),
-    )
-    print(
-        "ReceiptItem without a price_id:",
-        ReceiptItem.objects.filter(price_id__isnull=True).count(),
+def get_proof_queryset() -> QuerySet[Proof]:
+    """
+    RECEIPT proofs with at least 1 open receipt item (no status, no price)
+    and at least 1 price not linked to a receipt item
+    """
+    return (
+        Proof.objects.has_type_receipt()
+        .filter(
+            Exists(
+                ReceiptItem.objects.filter(
+                    proof_id=OuterRef("id"), status__isnull=True, price__isnull=True
+                )
+            ),
+            Exists(
+                Price.objects.filter(
+                    proof_id=OuterRef("id"), receipt_items__isnull=True
+                )
+            ),
+        )
+        .order_by("id")
     )
 
 
 class Command(BaseCommand):
     """
-    For each proof...
-    try to match generated receipt_items with existing prices
-    - skip proofs without receipt_items or without prices
-    - skip receipt_items that already have a price_id or that have no predictions
-    - finally loop on each price and try to match with the receipt_item prediction data  # noqa
+    For each RECEIPT proof with open receipt items & prices not linked to a receipt item,
+    try to match them (see match_proof_receipt_items_with_prices)
+    - receipt items already handled (status set, ex: deleted) are skipped
+    - use --dry-run to only count the matches, without saving them
+    - use --verbosity 2 to print each match
     """
 
     help = "Match receipt items with existing prices."
 
+    def add_arguments(self, parser: CommandParser) -> None:
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Only count the matches, without saving them.",
+        )
+
+    def stats(self) -> None:
+        self.stdout.write(
+            f"ReceiptItem per status: {dict(Counter(ReceiptItem.objects.values_list('status', flat=True)))}"
+        )
+        self.stdout.write(
+            f"RECEIPT proofs with open receipt items & unlinked prices: {get_proof_queryset().count()}"
+        )
+
     def handle(self, *args, **options) -> None:  # type: ignore
+        dry_run = options["dry_run"]
+        verbose = options["verbosity"] >= 2
+
         self.stdout.write("=== Stats before ===")
-        stats()
+        self.stats()
 
         self.stdout.write(
-            "=== Running matching script on all RECEIPT proofs with prices & receipt_items..."
+            f"=== Running matching script{' (dry run)' if dry_run else ''}..."
         )
-        for index, proof in enumerate(proof_qs.all()):
-            for receipt_item in proof.receipt_items.all():
-                if receipt_item.price_id is not None:
-                    continue
-                elif receipt_item.predicted_data is None:
-                    continue
-                else:
-                    for price in proof.prices.all():
-                        # skip if price already has a receipt_item match
-                        if price.receipt_items.count() > 0:
-                            continue
-                        # match only on price
-                        elif match_receipt_item_with_price(receipt_item, price):
-                            receipt_item.price_id = price.id
-                            receipt_item.status = 1
-                            receipt_item.save()
-                            break
+        match_count = 0
+        for index, proof in enumerate(get_proof_queryset().iterator()):
+            matches = match_proof_receipt_items_with_prices(proof, dry_run=dry_run)
+            match_count += len(matches)
+            if verbose:
+                for receipt_item, price in matches:
+                    self.stdout.write(
+                        f"Proof {proof.id}: ReceiptItem {receipt_item.id} -> Price {price.id}"
+                    )
             if index % 500 == 0:
                 self.stdout.write(f"Processed {index} proofs")
+        self.stdout.write(f"Matches: {match_count}")
 
         self.stdout.write("=== Stats after ===")
-        stats()
+        self.stats()

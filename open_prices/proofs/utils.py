@@ -386,27 +386,57 @@ def match_proof_price_tags_with_prices(
     return matches
 
 
-def match_receipt_item_with_price(receipt_item: ReceiptItem, price: Price) -> bool:
+def match_proof_receipt_items_with_prices(
+    proof: Proof, dry_run: bool = False
+) -> list[tuple[ReceiptItem, Price]]:
     """
-    Match only on price.
-    We make sure this price is unique in the proof to avoid errors.
+    Match the proof's open receipt items with its prices not linked to a receipt item.
+    - open receipt items: no status (not handled yet) and no price
+    - match only on price, if it is unique among the proof's prices
+    and among the proof's receipt item predictions (to avoid errors)
+    Everything is loaded once, then matched in memory.
+    Returns the list of matches: (receipt_item, price).
     """
-    receipt_item_prediction_data = receipt_item.predicted_data
-    receipt_item_prediction_price = receipt_item_prediction_data.get("price")
-    proof_prices = list(
-        Price.objects.filter(proof_id=receipt_item.proof_id).values_list(
-            "price", flat=True
-        )
-    )
-    proof_receipt_item_prices = [
-        ri.predicted_data.get("price")
-        for ri in ReceiptItem.objects.filter(proof_id=receipt_item.proof_id)
+    prices = list(proof.prices.order_by("id"))
+    receipt_items = list(proof.receipt_items.order_by("id"))
+    linked_price_ids = {ri.price_id for ri in receipt_items if ri.price_id}
+    open_prices = [p for p in prices if p.id not in linked_price_ids]
+    open_receipt_items = [
+        ri for ri in receipt_items if ri.status is None and ri.price_id is None
     ]
-    return (
-        utils.match_decimal_with_float(price.price, receipt_item_prediction_price)
-        and proof_prices.count(price.price) == 1
-        and proof_receipt_item_prices.count(receipt_item_prediction_price) == 1
-    )
+    proof_prices = [p.price for p in prices]
+    proof_receipt_item_prices = [
+        (ri.predicted_data or {}).get("price") for ri in receipt_items
+    ]
+
+    matches: list[tuple[ReceiptItem, Price]] = []
+    for receipt_item in open_receipt_items:
+        receipt_item_prediction_price = (receipt_item.predicted_data or {}).get("price")
+        if (
+            receipt_item_prediction_price is None
+            or proof_receipt_item_prices.count(receipt_item_prediction_price) != 1
+        ):
+            continue
+        for price in open_prices:
+            if (
+                utils.match_decimal_with_float(
+                    price.price, receipt_item_prediction_price
+                )
+                and proof_prices.count(price.price) == 1
+            ):
+                open_prices.remove(price)
+                matches.append((receipt_item, price))
+                break
+
+    if not dry_run:
+        for receipt_item, price in matches:
+            receipt_item.price = price
+            receipt_item.status = (
+                proof_constants.ReceiptItemStatus.linked_to_price.value
+            )
+            receipt_item.save(update_fields=["price", "status", "updated"])
+
+    return matches
 
 
 def get_price_tag_image_path(price_tag_id: int) -> str:
