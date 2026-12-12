@@ -63,7 +63,7 @@ class ProofQuerySet(models.QuerySet):
     def draft_to_delete(self):
         """
         Return draft proofs older than 1 hour.
-        Will be deleted in common.tasks.delete_old_draft_proofs_task
+        Deleted by the cleanup_draft_proofs command (every 5 minutes)
 
         Note: only works with 'all_objects' manager
         """
@@ -362,7 +362,8 @@ class Proof(models.Model):
         if new_location:
             new_location.update_price_count()
 
-    def set_missing_fields_from_prices(self):
+    def set_missing_fields_from_prices(self) -> bool:
+        """Returns True if some fields were filled"""
         fields_to_update = list()
         if self.is_type_single_shop and self.prices.exists():
             for field in Proof.FIX_PRICE_FIELDS:
@@ -394,6 +395,8 @@ class Proof(models.Model):
         if len(fields_to_update):
             self._change_reason = "Proof.set_missing_fields_from_prices() method"
             self.save()
+            return True
+        return False
 
     def set_tag(self, tag: str, save: bool = True):
         if tag not in self.tags:
