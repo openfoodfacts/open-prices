@@ -65,7 +65,7 @@ class ReceiptItemFactory(DjangoModelFactory):
     class Meta:
         model = ReceiptItem
 
-    proof = factory.SubFactory(ProofFactory)
+    proof = factory.SubFactory(ProofFactory, type=proof_constants.TYPE_RECEIPT)
     proof_prediction = factory.LazyAttribute(
         lambda x: ProofPredictionFactory(proof=x.proof)
     )

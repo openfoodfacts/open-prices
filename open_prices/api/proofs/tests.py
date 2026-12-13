@@ -1650,6 +1650,66 @@ class ReceiptItemListApiTest(TestCase):
                 self.assertEqual(response.data["total"], 0)
 
 
+class ReceiptItemCreateUpdateApiTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user_session = SessionFactory()
+        cls.proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        cls.price = PriceFactory(proof=cls.proof, location=cls.proof.location)
+        cls.proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        cls.price_2 = PriceFactory(proof=cls.proof_2, location=cls.proof_2.location)
+        cls.receipt_item = ReceiptItemFactory(proof=cls.proof)
+        cls.url_list = reverse("api:receipt-items-list")
+        cls.url_detail = reverse("api:receipt-items-detail", args=[cls.receipt_item.id])
+
+    def test_receipt_item_create_with_price(self):
+        response = self.client.post(
+            self.url_list,
+            data={"proof_id": self.proof.id, "price_id": self.price.id, "order": 1},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.data["status"],
+            proof_constants.ReceiptItemStatus.linked_to_price.value,
+        )
+
+    def test_receipt_item_create_with_price_of_another_proof(self):
+        response = self.client.post(
+            self.url_list,
+            data={"proof_id": self.proof.id, "price_id": self.price_2.id, "order": 1},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"price": ["Should belong to the same proof."]})
+
+    def test_receipt_item_set_price_id(self):
+        response = self.client.patch(
+            self.url_detail,
+            data={"price_id": self.price.id},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["price_id"], self.price.id)
+        self.assertEqual(
+            response.data["status"],
+            proof_constants.ReceiptItemStatus.linked_to_price.value,
+        )
+
+    def test_receipt_item_set_price_id_of_another_proof(self):
+        response = self.client.patch(
+            self.url_detail,
+            data={"price_id": self.price_2.id},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {"price": ["Should belong to the same proof."]})
+
+
 class PriceTagDetailApiTest(TestCase):
     @classmethod
     def setUpTestData(cls):

@@ -229,3 +229,45 @@ def validate_price_tag_relationship_rules(instance):
                 "Should be `linked_to_price` when price_id is set.",
             )
     return errors
+
+
+def validate_receipt_item_relationship_rules(instance):
+    """
+    Same rules as validate_price_tag_relationship_rules:
+    - the proof should have type RECEIPT
+    - the proof_prediction & the price should belong to the same proof
+    - the status should be `linked_to_price` when price_id is set
+    """
+    errors = dict()
+    if instance.proof_id:
+        if instance.proof.type != proof_constants.TYPE_RECEIPT:
+            utils.add_validation_error(
+                errors,
+                "proof",
+                "Should have type RECEIPT.",
+            )
+
+    if instance.proof_prediction:
+        if instance.proof_prediction.proof_id != instance.proof_id:
+            utils.add_validation_error(
+                errors,
+                "proof_prediction",
+                "Should belong to the same proof.",
+            )
+
+    if instance.price:
+        if instance.proof_id and instance.price.proof_id != instance.proof_id:
+            utils.add_validation_error(
+                errors,
+                "price",
+                "Should belong to the same proof.",
+            )
+        if instance.status is None:
+            instance.status = proof_constants.ReceiptItemStatus.linked_to_price.value
+        elif instance.status != proof_constants.ReceiptItemStatus.linked_to_price.value:
+            utils.add_validation_error(
+                errors,
+                "status",
+                "Should be `linked_to_price` when price_id is set.",
+            )
+    return errors
