@@ -14,8 +14,7 @@ Open Prices is maintained by a small team, and every review takes time. To avoid
 
 1. **Start from an approved issue.** Pick an issue labeled [🏄‍♀️ good first issue](https://github.com/openfoodfacts/open-prices/issues?q=is%3Aissue+is%3Aopen+label%3A%22%F0%9F%8F%84%E2%80%8D%E2%99%80%EF%B8%8F+good+first+issue%22) or [help wanted](https://github.com/openfoodfacts/open-prices/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), or comment on / open an issue first and wait for a maintainer to confirm the change is wanted and how to approach it.
 2. **Pull requests not linked to an approved issue may be closed without review.** Exceptions: typo and documentation fixes.
-3. **One issue at a time.** Finish (or drop) your current one before picking another.
-4. **Use the app first.** Add a few prices and proofs on [prices.openfoodfacts.org](https://prices.openfoodfacts.org): knowing how contributors use Open Prices is the best way to make useful changes.
+3. **Use the app first.** Add a few prices and proofs on [prices.openfoodfacts.org](https://prices.openfoodfacts.org): knowing how contributors use Open Prices is the best way to make useful changes.
 
 Not sure where to start? Ask in [#39](https://github.com/openfoodfacts/open-prices/issues/39).
 
