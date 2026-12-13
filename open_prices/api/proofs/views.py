@@ -1,7 +1,9 @@
 from pathlib import Path
 
+import numpy as np
 import PIL.Image
 from django.conf import settings
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from django_q.tasks import async_task
@@ -75,6 +77,15 @@ def base_upload(request: Request, draft: bool = False) -> Response:
     if not file:
         return Response(
             {"file": ["This field is required."]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not isinstance(file, UploadedFile):
+        return Response(
+            {
+                "file": [
+                    "Submitted data was not a file. Check the encoding type on the form."
+                ]
+            },
             status=status.HTTP_400_BAD_REQUEST,
         )
     if file.content_type and file.content_type.startswith("image"):
@@ -256,12 +267,32 @@ class ProofViewSet(
         parser_classes=[MultiPartParser],
     )
     def process_with_gemini(self, request: Request) -> Response:
-        files = request.FILES.getlist("files")
-        sample_files = [PIL.Image.open(file.file) for file in files]
-        labels = [
-            extract_from_price_tag(sample_file).parsed.model_dump()
-            for sample_file in sample_files
-        ]
+        serializer = ProofProcessWithGeminiSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        files = serializer.validated_data["files"]
+        sample_files = []
+        for file in files:
+            try:
+                with PIL.Image.open(file) as img:
+                    img.load()
+                    sample_files.append(np.array(img.convert("RGB"))[:, :, ::-1])
+            except (OSError, PIL.Image.DecompressionBombError):
+                return Response(
+                    {
+                        "files": [
+                            "Upload a valid image. The file is not an image or is corrupted."
+                        ]
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        labels = []
+        for sample_file in sample_files:
+            gemini_response = extract_from_price_tag(sample_file)
+            labels.append(
+                gemini_response.parsed.model_dump()
+                if gemini_response.parsed is not None
+                else None
+            )
         return Response({"labels": labels}, status=status.HTTP_200_OK)
 
     @extend_schema(responses=ProofHistorySerializer(many=True))
@@ -364,6 +395,12 @@ class ProofDraftViewSet(
         # price tag bounding boxes to that format in the future for consistency.
         serializer = DraftProofAnonymizeRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+
+        if not proof.file_path or not proof.image_thumb_path:
+            return Response(
+                {"detail": "Proof does not have an image file to anonymize."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         image_path = Path(proof.file_path)
         image_thumb_path = Path(proof.image_thumb_path)
