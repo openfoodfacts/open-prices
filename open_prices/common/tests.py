@@ -951,6 +951,6 @@ class RunCommandAdminTest(TestCase):
             self.url, {"command": "remove_duplicate_prices", "options": "--aply"}
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Invalid options")
+        self.assertContains(response, "Invalid options: unrecognized arguments: --aply")
         self.assertFalse(Success.objects.exists())
         self.assertFalse(OrmQ.objects.exists())

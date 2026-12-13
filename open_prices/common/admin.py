@@ -73,7 +73,9 @@ class RunCommandForm(forms.Form):
         try:
             command.create_parser("manage.py", command_name).parse_args(args)
         except CommandError as e:
-            raise forms.ValidationError(f"Invalid options: {e}") from e
+            # the parser's message starts with its own "Error: " prefix
+            error = str(e).removeprefix("Error: ")
+            raise forms.ValidationError(f"Invalid options: {error}") from e
         cleaned_data["args"] = args
         return cleaned_data
 
@@ -121,6 +123,7 @@ class ReadOnlyScheduleAdmin(ReadOnlyAdminMixin, ScheduleAdmin):
         context = {
             **self.admin_site.each_context(request),
             "opts": self.model._meta,
+            "app_label": self.model._meta.app_label,
             "title": "Run a command",
             "form": form,
         }
