@@ -377,6 +377,9 @@ class Proof(models.Model):
                             continue
                         if field == "location":
                             location = self.prices.first().location
+                            if location.osm_id is None:
+                                # e.g. an ONLINE location: no OSM fields to copy
+                                continue
                             self.location_osm_id = location.osm_id
                             self.location_osm_type = location.osm_type
                             fields_to_update.extend(

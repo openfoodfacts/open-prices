@@ -159,6 +159,8 @@ class ProofDraftQuerySetTest(TestCase):
         self.assertEqual(Proof.all_objects.draft_to_delete().count(), 1)
 
     def test_cleanup_draft_proofs_command(self):
+        # deleted with the proof (cascade), but not counted as a proof
+        ProofPredictionFactory(proof=self.proof_draft_old)
         result = management.call_command("cleanup_draft_proofs")
         self.assertEqual(result, "Deleted 1 draft proofs")
         self.assertEqual(Proof.all_objects.count(), 3)
@@ -702,6 +704,20 @@ class ProofPropertyTest(TestCase):
         self.assertTrue(proof.location is None)
         self.assertEqual(proof.date, proof.prices.first().date)
         self.assertEqual(proof.currency, proof.prices.first().currency)
+
+    def test_set_missing_fields_from_prices_with_online_location(self):
+        location_online = LocationFactory(type=location_constants.TYPE_ONLINE)
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        PriceFactory(
+            proof_id=proof.id,
+            location_id=location_online.id,
+            location_osm_id=None,
+            location_osm_type=None,
+        )
+        proof.refresh_from_db()
+        self.assertTrue(proof.set_missing_fields_from_prices())  # date & currency
+        # the location can't be filled from the ONLINE location: nothing to do
+        self.assertFalse(proof.set_missing_fields_from_prices())
 
 
 class ProofModelUpdateTest(TestCase):
