@@ -2703,6 +2703,61 @@ class ReceiptLocationSuggestionsTest(TestCase):
         self.assertNotIn("predicted_locations", proof_prediction.data)
 
 
+class ReceiptItemModelTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        cls.price = PriceFactory(proof=cls.proof, location=cls.proof.location)
+        cls.proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        cls.price_2 = PriceFactory(proof=cls.proof_2, location=cls.proof_2.location)
+
+    def test_create_receipt_item_invalid_proof_type(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(proof__type=proof_constants.TYPE_PRICE_TAG)
+        self.assertEqual(str(cm.exception), "{'proof': ['Should have type RECEIPT.']}")
+
+    def test_create_receipt_item_proof_prediction_of_another_proof(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(
+                proof=self.proof,
+                proof_prediction=ProofPredictionFactory(proof=self.proof_2),
+            )
+        self.assertEqual(
+            str(cm.exception),
+            "{'proof_prediction': ['Should belong to the same proof.']}",
+        )
+
+    def test_create_receipt_item_price_of_another_proof(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(proof=self.proof, price=self.price_2)
+        self.assertEqual(
+            str(cm.exception), "{'price': ['Should belong to the same proof.']}"
+        )
+
+    def test_create_receipt_item_with_price_sets_status(self):
+        receipt_item = ReceiptItemFactory(proof=self.proof, price=self.price)
+        self.assertEqual(
+            receipt_item.status,
+            proof_constants.ReceiptItemStatus.linked_to_price.value,
+        )
+
+    def test_create_receipt_item_with_price_invalid_status(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(
+                proof=self.proof,
+                price=self.price,
+                status=proof_constants.ReceiptItemStatus.deleted.value,
+            )
+        self.assertEqual(
+            str(cm.exception),
+            "{'status': ['Should be `linked_to_price` when price_id is set.']}",
+        )
+
+    def test_create_receipt_item_empty_predicted_data(self):
+        receipt_item = ReceiptItemFactory(proof=self.proof, predicted_data={})
+        self.assertEqual(receipt_item.predicted_data, {})
+
+
 class ReceiptItemQuerySetTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -2804,7 +2859,7 @@ class ReceiptItemMatchingUtilsTest(TestCase):
         self.assertEqual(self.receipt_item.price_id, self.price.id)
         self.assertEqual(
             self.receipt_item.status,
-            str(proof_constants.ReceiptItemStatus.linked_to_price.value),
+            proof_constants.ReceiptItemStatus.linked_to_price.value,
         )
         # nothing left to match
         self.assertEqual(match_proof_receipt_items_with_prices(self.proof), [])

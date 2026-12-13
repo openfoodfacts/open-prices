@@ -1076,11 +1076,11 @@ class ReceiptItem(models.Model):
     )
     predicted_data = models.JSONField(
         null=False,
-        blank=False,
+        blank=True,
         help_text="A dict representing the predicted data of the receipt item. For example the product name, the price etc.",
         default=dict,
     )
-    status = models.CharField(
+    status = models.IntegerField(
         choices=proof_constants.RECEIPT_ITEM_STATUS_CHOICES,
         null=True,
         blank=True,
@@ -1107,6 +1107,23 @@ class ReceiptItem(models.Model):
         db_table = "receipt_items"
         verbose_name = "Receipt Item"
         verbose_name_plural = "Receipt Items"
+
+    def clean(self, *args, **kwargs):
+        # store all ValidationError in a dict
+        validation_errors = utils.merge_validation_errors(
+            proof_validators.validate_receipt_item_relationship_rules(self),
+        )
+        # return
+        if bool(validation_errors):
+            raise ValidationError(validation_errors)
+        super().clean(*args, **kwargs)
+
+    def save(self, *args, **kwargs):
+        """
+        - run validations
+        """
+        self.full_clean()
+        super().save(*args, **kwargs)
 
     def get_predicted_price(self):
         return self.predicted_data.get("price")
