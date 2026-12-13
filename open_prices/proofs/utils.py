@@ -399,8 +399,8 @@ def match_proof_receipt_items_with_prices(
     """
     prices = list(proof.prices.order_by("id"))
     receipt_items = list(proof.receipt_items.order_by("id"))
-    linked_price_ids = {ri.price_id for ri in receipt_items if ri.price_id}
-    open_prices = [p for p in prices if p.id not in linked_price_ids]
+    # prices not linked to a receipt item (of any proof)
+    open_prices = list(proof.prices.filter(receipt_items__isnull=True).order_by("id"))
     open_receipt_items = [
         ri for ri in receipt_items if ri.status is None and ri.price_id is None
     ]

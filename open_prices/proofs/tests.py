@@ -2832,6 +2832,16 @@ class ReceiptItemMatchingUtilsTest(TestCase):
             match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
         )
 
+    def test_match_proof_receipt_items_with_prices_skip_price_linked_elsewhere(self):
+        # price already linked to a receipt item of another proof: skipped
+        other_receipt_item = ReceiptItemFactory(
+            proof=ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        )
+        ReceiptItem.objects.filter(id=other_receipt_item.id).update(price=self.price)
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
+        )
+
     def test_match_receipt_items_with_existing_prices_command(self):
         management.call_command(
             "match_receipt_items_with_existing_prices",
