@@ -20,3 +20,7 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 30
+    ignore:
+      # wait for the next LTS (Django 6.2) to upgrade, see #1652
+      - dependency-name: "django"
+        versions: [">=6.0, <6.2"]
