@@ -39,6 +39,20 @@ def get_scheduled_commands() -> dict[str, tuple[str, list[str]]]:
         "update_price_category_tags": ("15 2 * * 1", ["update_price_category_tags"]),
         "update_location_counts": ("20 2 * * 1", ["update_location_counts"]),
         "update_product_counts": ("30 2 * * 1", ["update_product_counts"]),
+        # remove the duplicates first: they block the price-only matches
+        "remove_duplicate_prices": (
+            "40 2 * * 1",
+            ["remove_duplicate_prices", "--apply", "--verbosity=0"],
+        ),
+        # only the proofs with recent activity (8 days: 1 day of overlap)
+        "match_price_tags_with_existing_prices": (
+            "45 2 * * 1",
+            ["match_price_tags_with_existing_prices", "--days=8", "--verbosity=0"],
+        ),
+        "match_receipt_items_with_existing_prices": (
+            "0 3 * * 1",
+            ["match_receipt_items_with_existing_prices", "--days=8", "--verbosity=0"],
+        ),
         # every 5 minutes
         "cleanup_draft_proofs": ("*/5 * * * *", ["cleanup_draft_proofs"]),
     }
