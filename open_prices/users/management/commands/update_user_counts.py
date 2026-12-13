@@ -9,7 +9,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options) -> str:  # type: ignore
         updated_count, challenge_count_updated_count = User.update_task()
         # returned: printed, and stored as the task result when run by Django Q
+        # 2 separate passes (a user can be in both): not summed
         return (
-            f"{updated_count} users updated "
-            f"({challenge_count_updated_count} challenge counts)"
+            f"{updated_count} users with updated counts, "
+            f"{challenge_count_updated_count} with an updated challenge_count"
         )

@@ -318,4 +318,6 @@ class UpdateUserCountsCommandTest(TestCase):
         with patch.object(User, "update_task", return_value=(3, 1)) as mock_update_task:
             result = call_command("update_user_counts")
         mock_update_task.assert_called_once_with()
-        self.assertEqual(result, "3 users updated (1 challenge counts)")
+        self.assertEqual(
+            result, "3 users with updated counts, 1 with an updated challenge_count"
+        )
