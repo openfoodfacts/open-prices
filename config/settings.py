@@ -54,6 +54,7 @@ DJANGO_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",  # required for ArrayField (Django 6+)
 ]
 
 THIRD_PARTY_APPS = [
