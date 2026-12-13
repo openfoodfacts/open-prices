@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.123.1](https://github.com/openfoodfacts/open-prices/compare/v1.123.0...v1.123.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **Price tags:** matching script: skip already handled price tags, match per proof in memory, add --dry-run ([#1702](https://github.com/openfoodfacts/open-prices/issues/1702)) ([3fd07b7](https://github.com/openfoodfacts/open-prices/commit/3fd07b7c66fef8c558c3ceb0654882342e0f8add))
+* **Products:** API: off-upload-image: raise the request body size limit to 10 MB (base64 images &gt; 2.5 MB were rejected) ([#1607](https://github.com/openfoodfacts/open-prices/issues/1607)) ([c078245](https://github.com/openfoodfacts/open-prices/commit/c078245a9e9b769f1bbda31b21802780a30c3327))
+* **Proofs:** API: upload: return a 400 instead of a 500 when the image is invalid ([#1600](https://github.com/openfoodfacts/open-prices/issues/1600)) ([c1f5e3e](https://github.com/openfoodfacts/open-prices/commit/c1f5e3ea84030eae0ff7db9b413a3a761d29dbd6))
+* **Receipt items:** matching script: skip already handled receipt items, match per proof in memory, add --dry-run ([#1703](https://github.com/openfoodfacts/open-prices/issues/1703)) ([3a6eefe](https://github.com/openfoodfacts/open-prices/commit/3a6eefe111b6cd3564e6fc21d7e99afaa8c5685a))
+* **Receipt items:** validate the relationship rules (same proof for price & proof_prediction), status as IntegerField ([#1723](https://github.com/openfoodfacts/open-prices/issues/1723)) ([ee0ac6a](https://github.com/openfoodfacts/open-prices/commit/ee0ac6afa40b815131bb7379d906e4db3998588a))
+
+
+### Documentation
+
+* **Community:** new 'Ways to help' section, single place for the weekly meetings & 'What can I work on?' ([#1709](https://github.com/openfoodfacts/open-prices/issues/1709)) ([da98c0f](https://github.com/openfoodfacts/open-prices/commit/da98c0f5a7966157498453bfd91bffd846f8e1e1))
+* **Contributing:** new 'Before you open a pull request' & 'AI usage' sections. Fix good first issues link ([#1708](https://github.com/openfoodfacts/open-prices/issues/1708)) ([6dbd20c](https://github.com/openfoodfacts/open-prices/commit/6dbd20c19038a7e010d45eedbfb86d658a2bab86))
+
+
+### Technical
+
+* **Admin:** prepare for Django 6: pass format_html args & opt into the https URLField default ([#1690](https://github.com/openfoodfacts/open-prices/issues/1690)) ([85345e0](https://github.com/openfoodfacts/open-prices/commit/85345e090751c58dc1f3b931f3499c3d4d6e7b49))
+* **Products:** import_product_db: option to stream the data dumps (no disk space needed) & return the counts ([#1710](https://github.com/openfoodfacts/open-prices/issues/1710)) ([889bd8d](https://github.com/openfoodfacts/open-prices/commit/889bd8dfc0318a4da9a27ba2433af5918fdfed6a))
+* **Products:** new import_product_db command (full resync from the data dumps, streamed by default) ([#1711](https://github.com/openfoodfacts/open-prices/issues/1711)) ([faa0f63](https://github.com/openfoodfacts/open-prices/commit/faa0f630d12182090d195efd69ee614fa9528386))
+* upgrade Python from 3.11 to 3.12 ([#1692](https://github.com/openfoodfacts/open-prices/issues/1692)) ([f7ae139](https://github.com/openfoodfacts/open-prices/commit/f7ae139a4c4182e17bbb19237e9cd48c7f672531))
+
 ## [1.123.0](https://github.com/openfoodfacts/open-prices/compare/v1.122.0...v1.123.0) (2026-12-06)
 
 
