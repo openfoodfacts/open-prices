@@ -2913,6 +2913,28 @@ class ReceiptItemMatchingUtilsTest(TestCase):
             self.proof.receipt_items.filter(price__isnull=False).count(), 1
         )
 
+    def test_match_receipt_items_with_existing_prices_command_batches(self):
+        proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        ReceiptItemFactory(predicted_data={"price": 5}, proof=proof_2)
+        PriceFactory(price=5, proof=proof_2, location=proof_2.location)
+        # 1 proof per batch: all the proofs are still processed
+        out = io.StringIO()
+        with unittest.mock.patch(
+            "open_prices.proofs.management.commands.match_receipt_items_with_existing_prices.BATCH_SIZE",
+            1,
+        ):
+            management.call_command(
+                "match_receipt_items_with_existing_prices", stdout=out
+            )
+        self.assertEqual(
+            ReceiptItem.objects.filter(
+                proof__in=[self.proof, proof_2], price__isnull=False
+            ).count(),
+            2,
+        )
+        self.assertIn("Processed 1/2 proofs", out.getvalue())
+        self.assertIn("Processed 2/2 proofs", out.getvalue())
+
 
 class TestComputeFileMd5(TestCase):
     def test_compute_file_md5(self):
