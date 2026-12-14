@@ -778,8 +778,10 @@ class TaskSchedulesTest(TestCase):
     def test_matching_and_duplicates_schedules(self):
         """The weekly matching & duplicates commands only return a summary
         (--verbosity=0), stored as the task result"""
-        from open_prices.common.commands import run_scheduled_command
-        from open_prices.common.tasks import get_scheduled_commands
+        from open_prices.common.scheduled_commands import (
+            get_scheduled_commands,
+            run_scheduled_command,
+        )
 
         scheduled_commands = get_scheduled_commands()
         for schedule_name, summary_start in [
