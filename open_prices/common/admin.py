@@ -41,7 +41,7 @@ RUN_COMMAND_EXCLUDED = [
     "import_public_data",  # dev only
     "generate_countries_json",  # dev only (writes a file in the repo)
     "import_product_db",  # a full resync takes longer than the task timeout (2h)
-    "sync_task_schedules",  # deploy step (make sync-task-schedules)
+    "sync_scheduled_commands",  # deploy step (make sync-scheduled-commands)
 ]
 
 

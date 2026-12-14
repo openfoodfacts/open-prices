@@ -4,16 +4,16 @@ from django_q.models import Schedule
 from django_q.tasks import schedule
 
 # the former scheduled tasks (functions of this module), replaced by commands (#1705):
-# their schedules are deleted by sync_task_schedules()
+# their schedules are deleted by sync_scheduled_commands()
 TASK_FUNC_PREFIX = "open_prices.common.tasks."
 
 
-def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
+def get_scheduled_commands() -> dict[str, tuple[str, list[str]]]:
     """
     Management commands, scheduled with Django Q (run in the qcluster worker)
     {schedule_name: (cron, [command_name, *command_options])}
     """
-    command_schedules = {
+    scheduled_commands = {
         # daily
         "create_flags_from_price_outliers": (
             "30 0 * * *",
@@ -47,31 +47,31 @@ def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
     # daily imports of the OxF dumps: disabled in production (the products are
     # kept in sync with the Redis stream, see run_update_listener)
     if settings.ENABLE_IMPORT_OBF_DB_TASK:
-        command_schedules["import_product_db_obf"] = (
+        scheduled_commands["import_product_db_obf"] = (
             "0 15 * * *",
             ["import_product_db", "--flavor=obf"],
         )
     if settings.ENABLE_IMPORT_OPFF_DB_TASK:
-        command_schedules["import_product_db_opff"] = (
+        scheduled_commands["import_product_db_opff"] = (
             "10 15 * * *",
             ["import_product_db", "--flavor=opff"],
         )
     if settings.ENABLE_IMPORT_OPF_DB_TASK:
-        command_schedules["import_product_db_opf"] = (
+        scheduled_commands["import_product_db_opf"] = (
             "20 15 * * *",
             ["import_product_db", "--flavor=opf"],
         )
     if settings.ENABLE_IMPORT_OFF_DB_TASK:
-        command_schedules["import_product_db_off"] = (
+        scheduled_commands["import_product_db_off"] = (
             "30 15 * * *",
             ["import_product_db", "--flavor=off"],
         )
         # after the OFF import (~1h, the task timeout is 2h)
-        command_schedules["import_product_db_off_obsolete"] = (
+        scheduled_commands["import_product_db_off_obsolete"] = (
             "30 17 * * *",
             ["import_product_db", "--flavor=off", "--obsolete"],
         )
-    return command_schedules
+    return scheduled_commands
 
 
 # (not "django.core.management.call_command": see run_scheduled_command)
@@ -115,22 +115,22 @@ def sync_schedule(name: str, cron: str, command_args: list[str]) -> None:
         print(f"Task {name} rescheduled with cron {cron}")
 
 
-def sync_task_schedules():
+def sync_scheduled_commands():
     """
-    Sync the Django Q schedules with get_command_schedules():
+    Sync the Django Q schedules with get_scheduled_commands():
     - create missing schedules
     - update the func, cron & args of existing schedules
     - delete the schedules of the commands that were removed or renamed
       (and of the former tasks)
-    Run at each deploy, with the sync_task_schedules command
-    (make sync-task-schedules)
+    Run at each deploy, with the sync_scheduled_commands command
+    (make sync-scheduled-commands)
     """
-    command_schedules = get_command_schedules()
-    for schedule_name, (schedule_cron, command_args) in command_schedules.items():
+    scheduled_commands = get_scheduled_commands()
+    for schedule_name, (schedule_cron, command_args) in scheduled_commands.items():
         sync_schedule(schedule_name, schedule_cron, command_args)
 
     for task_schedule in Schedule.objects.filter(
         Q(func=COMMAND_FUNC) | Q(func__startswith=TASK_FUNC_PREFIX)
-    ).exclude(func=COMMAND_FUNC, name__in=command_schedules.keys()):
+    ).exclude(func=COMMAND_FUNC, name__in=scheduled_commands.keys()):
         task_schedule.delete()
         print(f"Task {task_schedule.name} unscheduled")

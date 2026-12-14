@@ -21,7 +21,7 @@ def run_scheduled_command(*args) -> str:
     or launched from the admin (see common/admin.py).
 
     A dedicated function (rather than Django's call_command) identifies the
-    schedules managed by sync_task_schedules().
+    schedules managed by sync_scheduled_commands().
 
     Returns the command output (self.stdout, print() & the returned value),
     stored by Django Q as the task result.

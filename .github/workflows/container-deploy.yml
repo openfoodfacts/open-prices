@@ -207,7 +207,7 @@ jobs:
           # Apply migrations
           make migrate-db
           # Sync the Django Q schedules (defined in open_prices/common/tasks.py)
-          make sync-task-schedules
+          make sync-scheduled-commands
           # Launch new version
           make up
           # copy static files so they can be served by nginx
