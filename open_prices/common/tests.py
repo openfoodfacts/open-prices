@@ -598,7 +598,7 @@ class TaskSchedulesTest(TestCase):
     def test_sync_scheduled_commands(self):
         from django_q.models import Schedule
 
-        from open_prices.common.tasks import (
+        from open_prices.common.scheduled_commands import (
             COMMAND_FUNC,
             get_scheduled_commands,
             sync_scheduled_commands,
@@ -644,7 +644,7 @@ class TaskSchedulesTest(TestCase):
             schedule_type=Schedule.CRON,
             cron="0 3 * * *",
         )
-        # schedule not managed by common.tasks
+        # schedule not managed by common.scheduled_commands
         Schedule.objects.create(
             name="other_task", func="other.module.task", schedule_type=Schedule.ONCE
         )
@@ -685,7 +685,7 @@ class TaskSchedulesTest(TestCase):
         from django.utils import timezone
         from django_q.models import Schedule
 
-        from open_prices.common.tasks import sync_scheduled_commands
+        from open_prices.common.scheduled_commands import sync_scheduled_commands
 
         Schedule.objects.all().delete()
         with self.settings(ENABLE_IMPORT_OPF_DB_TASK=True):
@@ -701,7 +701,7 @@ class TaskSchedulesTest(TestCase):
         """The import schedules depend on the ENABLE_IMPORT_*_DB_TASK settings"""
         from django_q.models import Schedule
 
-        from open_prices.common.tasks import (
+        from open_prices.common.scheduled_commands import (
             get_scheduled_commands,
             sync_scheduled_commands,
         )
@@ -750,7 +750,7 @@ class TaskSchedulesTest(TestCase):
         from django_q.models import Schedule, Success
         from django_q.scheduler import scheduler
 
-        from open_prices.common.tasks import sync_scheduled_commands
+        from open_prices.common.scheduled_commands import sync_scheduled_commands
 
         with self.settings(ENABLE_IMPORT_OPF_DB_TASK=True):
             sync_scheduled_commands()
@@ -771,7 +771,7 @@ class TaskSchedulesTest(TestCase):
         """The django-simple-history command runs with the scheduled options"""
         from django.core.management import call_command
 
-        from open_prices.common.tasks import get_scheduled_commands
+        from open_prices.common.scheduled_commands import get_scheduled_commands
 
         _, command_args = get_scheduled_commands()["clean_duplicate_history"]
         call_command(*command_args)
@@ -782,7 +782,7 @@ class TaskSchedulesTest(TestCase):
         from django_q.models import Schedule, Success
         from django_q.scheduler import scheduler
 
-        from open_prices.common.tasks import sync_scheduled_commands
+        from open_prices.common.scheduled_commands import sync_scheduled_commands
 
         sync_scheduled_commands()
         Schedule.objects.exclude(name="update_total_stats").update(repeats=0)
@@ -815,7 +815,10 @@ class CountsTest(TestCase):
         from django.core.management import call_command
         from django_q.models import Schedule
 
-        from open_prices.common.tasks import COMMAND_FUNC, get_scheduled_commands
+        from open_prices.common.scheduled_commands import (
+            COMMAND_FUNC,
+            get_scheduled_commands,
+        )
 
         Schedule.objects.all().delete()
         with patch("builtins.print"):
@@ -832,10 +835,10 @@ class CountsTest(TestCase):
 
         from django_q.models import Schedule
 
-        import open_prices.common.tasks
+        import open_prices.common.scheduled_commands
 
         Schedule.objects.all().delete()
-        importlib.reload(open_prices.common.tasks)
+        importlib.reload(open_prices.common.scheduled_commands)
         self.assertFalse(Schedule.objects.exists())
 
 
@@ -851,7 +854,7 @@ class ScheduleAdminTest(TestCase):
         )
         self.schedule = Schedule.objects.create(
             name="update_total_stats",
-            func="open_prices.common.commands.run_scheduled_command",
+            func="open_prices.common.scheduled_commands.run_scheduled_command",
             args="('update_total_stats',)",
             schedule_type=Schedule.CRON,
             cron="10 2 * * *",
@@ -898,7 +901,7 @@ class ScheduleAdminTest(TestCase):
 
 class RunScheduledCommandTest(TestCase):
     def test_returns_the_command_output(self):
-        from open_prices.common.commands import run_scheduled_command
+        from open_prices.common.scheduled_commands import run_scheduled_command
 
         with patch(
             "open_prices.moderation.rules.cleanup_products_with_long_barcodes",
@@ -910,7 +913,7 @@ class RunScheduledCommandTest(TestCase):
         self.assertIn("Long barcodes: 1 products & 2 prices deleted", output)
 
     def test_keeps_the_output_when_the_command_fails(self):
-        from open_prices.common.commands import run_scheduled_command
+        from open_prices.common.scheduled_commands import run_scheduled_command
 
         def fail():
             print("long barcodes: started")
@@ -927,7 +930,10 @@ class RunScheduledCommandTest(TestCase):
         )
 
     def test_truncate_output(self):
-        from open_prices.common.commands import OUTPUT_MAX_LENGTH, truncate_output
+        from open_prices.common.scheduled_commands import (
+            OUTPUT_MAX_LENGTH,
+            truncate_output,
+        )
 
         self.assertEqual(truncate_output("short"), "short")
         output = truncate_output("a" * OUTPUT_MAX_LENGTH + "THE END")

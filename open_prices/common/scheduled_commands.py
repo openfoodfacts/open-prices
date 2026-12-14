@@ -1,10 +1,14 @@
+import io
+from contextlib import redirect_stdout
+
 from django.conf import settings
+from django.core.management import call_command
 from django.db.models import Q
 from django_q.models import Schedule
 from django_q.tasks import schedule
 
-# the former scheduled tasks (functions of this module), replaced by commands (#1705):
-# their schedules are deleted by sync_scheduled_commands()
+# the former scheduled tasks (functions of the former common/tasks.py module),
+# replaced by commands (#1705): their schedules are deleted by sync_scheduled_commands()
 TASK_FUNC_PREFIX = "open_prices.common.tasks."
 
 
@@ -74,8 +78,43 @@ def get_scheduled_commands() -> dict[str, tuple[str, list[str]]]:
     return scheduled_commands
 
 
+OUTPUT_MAX_LENGTH = 10000
+OUTPUT_TRUNCATION_MARKER = "\n[...]\n"
+
+
+def truncate_output(output: str) -> str:
+    """Keep the start & the end (summary, error) of a long output"""
+    if len(output) <= OUTPUT_MAX_LENGTH:
+        return output
+    half = OUTPUT_MAX_LENGTH // 2
+    return output[:half] + OUTPUT_TRUNCATION_MARKER + output[-half:]
+
+
+def run_scheduled_command(*args) -> str:
+    """
+    Run a management command with Django Q: scheduled (see get_scheduled_commands),
+    or launched from the admin (see common/admin.py).
+
+    A dedicated function (rather than Django's call_command) identifies the
+    schedules managed by sync_scheduled_commands().
+
+    Returns the command output (self.stdout, print() & the returned value),
+    stored by Django Q as the task result.
+    """
+    output = io.StringIO()
+    try:
+        with redirect_stdout(output):
+            call_command(*args, stdout=output, stderr=output)
+    except Exception as e:
+        # keep the output in the failed task's result (the traceback)
+        e.add_note(f"Command output:\n{truncate_output(output.getvalue())}")
+        raise
+    return truncate_output(output.getvalue())
+
+
+# the Django Q func of the scheduled commands
 # (not "django.core.management.call_command": see run_scheduled_command)
-COMMAND_FUNC = "open_prices.common.commands.run_scheduled_command"
+COMMAND_FUNC = "open_prices.common.scheduled_commands.run_scheduled_command"
 
 
 def sync_schedule(name: str, cron: str, command_args: list[str]) -> None:
@@ -97,7 +136,7 @@ def sync_schedule(name: str, cron: str, command_args: list[str]) -> None:
                 schedule_type=Schedule.CRON, cron=cron
             ).calculate_next_run(),
         )
-        print(f"Task {name} scheduled with cron {cron}")
+        print(f"Scheduled command {name} created with cron {cron}")
     elif (
         command_schedule.func != COMMAND_FUNC
         or command_schedule.schedule_type != Schedule.CRON
@@ -112,7 +151,7 @@ def sync_schedule(name: str, cron: str, command_args: list[str]) -> None:
         command_schedule.kwargs = str({})
         command_schedule.next_run = command_schedule.calculate_next_run()
         command_schedule.save()
-        print(f"Task {name} rescheduled with cron {cron}")
+        print(f"Scheduled command {name} updated with cron {cron}")
 
 
 def sync_scheduled_commands():
@@ -133,4 +172,4 @@ def sync_scheduled_commands():
         Q(func=COMMAND_FUNC) | Q(func__startswith=TASK_FUNC_PREFIX)
     ).exclude(func=COMMAND_FUNC, name__in=scheduled_commands.keys()):
         task_schedule.delete()
-        print(f"Task {task_schedule.name} unscheduled")
+        print(f"Scheduled command {task_schedule.name} deleted")

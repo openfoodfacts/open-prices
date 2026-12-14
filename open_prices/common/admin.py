@@ -13,11 +13,7 @@ from django_q.admin import ScheduleAdmin
 from django_q.models import Schedule
 from django_q.tasks import async_task
 
-from open_prices.common.commands import run_scheduled_command
-
-RUN_COMMAND_FUNC = (
-    f"{run_scheduled_command.__module__}.{run_scheduled_command.__name__}"
-)
+from open_prices.common.scheduled_commands import COMMAND_FUNC
 
 
 class ReadOnlyAdminMixin:
@@ -89,7 +85,7 @@ class RunCommandForm(forms.Form):
         return cleaned_data
 
 
-# Django Q schedules are defined in the code (see common/tasks.py), and synced
+# Django Q schedules are defined in the code (see common/scheduled_commands.py), and synced
 # at each deploy: read-only in the admin (any change would be overwritten anyway)
 admin.site.unregister(Schedule)
 
@@ -118,7 +114,7 @@ class ReadOnlyScheduleAdmin(ReadOnlyAdminMixin, ScheduleAdmin):
         if request.method == "POST" and form.is_valid():
             command_name = form.cleaned_data["command"]
             task_id = async_task(
-                RUN_COMMAND_FUNC,
+                COMMAND_FUNC,
                 command_name,
                 *form.cleaned_data["args"],
                 # same group as the scheduled runs of the command
