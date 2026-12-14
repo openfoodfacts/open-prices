@@ -15,7 +15,6 @@ from django_q.tasks import async_task
 
 from open_prices.common.commands import run_scheduled_command
 
-# (not imported from common.tasks: importing it syncs the schedules)
 RUN_COMMAND_FUNC = (
     f"{run_scheduled_command.__module__}.{run_scheduled_command.__name__}"
 )
@@ -42,6 +41,7 @@ RUN_COMMAND_EXCLUDED = [
     "import_public_data",  # dev only
     "generate_countries_json",  # dev only (writes a file in the repo)
     "import_product_db",  # a full resync takes longer than the task timeout (2h)
+    "sync_task_schedules",  # deploy step (make sync-task-schedules)
 ]
 
 
@@ -90,7 +90,7 @@ class RunCommandForm(forms.Form):
 
 
 # Django Q schedules are defined in the code (see common/tasks.py), and synced
-# on startup: read-only in the admin (any change would be overwritten anyway)
+# at each deploy: read-only in the admin (any change would be overwritten anyway)
 admin.site.unregister(Schedule)
 
 

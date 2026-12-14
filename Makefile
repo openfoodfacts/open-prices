@@ -150,6 +150,10 @@ migrate-db:
 	@echo "🥫 Migrating database …"
 	${DOCKER_COMPOSE} run --rm --no-deps api python3 manage.py migrate
 
+sync-task-schedules:
+	@echo "🥫 Syncing the Django Q schedules (defined in the code) …"
+	${DOCKER_COMPOSE} run --rm --no-deps api python3 manage.py sync_task_schedules
+
 cli: guard-args
 	${DOCKER_COMPOSE} run --rm --no-deps api python3 manage.py ${args}
 

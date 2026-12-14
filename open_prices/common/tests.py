@@ -598,8 +598,6 @@ class TaskSchedulesTest(TestCase):
     def test_sync_task_schedules(self):
         from django_q.models import Schedule
 
-        # common.tasks queries the Schedule table when imported, so it cannot be
-        # imported at module level (the test database does not exist yet then)
         from open_prices.common.tasks import (
             COMMAND_FUNC,
             get_command_schedules,
@@ -810,6 +808,33 @@ class CountsTest(TestCase):
         # nothing changed
         self.assertEqual(bulk_update_counts(queryset, ["price_count"], batch_size=2), 0)
 
+    def test_sync_task_schedules_command(self):
+        from django.core.management import call_command
+        from django_q.models import Schedule
+
+        from open_prices.common.tasks import COMMAND_FUNC, get_command_schedules
+
+        Schedule.objects.all().delete()
+        with patch("builtins.print"):
+            call_command("sync_task_schedules")
+        self.assertEqual(
+            set(Schedule.objects.values_list("name", flat=True)),
+            set(get_command_schedules().keys()),
+        )
+        self.assertFalse(Schedule.objects.exclude(func=COMMAND_FUNC).exists())
+
+    def test_import_does_not_sync(self):
+        """The schedules are synced at deploy (make sync-task-schedules)"""
+        import importlib
+
+        from django_q.models import Schedule
+
+        import open_prices.common.tasks
+
+        Schedule.objects.all().delete()
+        importlib.reload(open_prices.common.tasks)
+        self.assertFalse(Schedule.objects.exists())
+
 
 class ScheduleAdminTest(TestCase):
     """The Django Q schedules are read-only in the admin"""
@@ -929,6 +954,7 @@ class RunCommandAdminTest(TestCase):
         self.assertIn("update_total_stats", choices)
         self.assertNotIn("run_update_listener", choices)
         self.assertNotIn("import_product_db", choices)
+        self.assertNotIn("sync_task_schedules", choices)
         self.assertNotIn("migrate", choices)  # only the project commands
 
     def test_superuser_only(self):

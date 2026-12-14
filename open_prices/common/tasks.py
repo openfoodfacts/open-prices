@@ -122,6 +122,8 @@ def sync_task_schedules():
     - update the func, cron & args of existing schedules
     - delete the schedules of the commands that were removed or renamed
       (and of the former tasks)
+    Run at each deploy, with the sync_task_schedules command
+    (make sync-task-schedules)
     """
     command_schedules = get_command_schedules()
     for schedule_name, (schedule_cron, command_args) in command_schedules.items():
@@ -132,6 +134,3 @@ def sync_task_schedules():
     ).exclude(func=COMMAND_FUNC, name__in=command_schedules.keys()):
         task_schedule.delete()
         print(f"Task {task_schedule.name} unscheduled")
-
-
-sync_task_schedules()
