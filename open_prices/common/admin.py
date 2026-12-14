@@ -1,4 +1,6 @@
+import io
 import shlex
+from contextlib import redirect_stdout
 
 from django import forms
 from django.contrib import admin
@@ -71,11 +73,18 @@ class RunCommandForm(forms.Form):
         # check the options with the command's own parser (before queuing it)
         command = load_command_class(get_commands()[command_name], command_name)
         try:
-            command.create_parser("manage.py", command_name).parse_args(args)
+            # (--help & --version print to stdout)
+            with redirect_stdout(io.StringIO()):
+                command.create_parser("manage.py", command_name).parse_args(args)
         except CommandError as e:
             # the parser's message starts with its own "Error: " prefix
             error = str(e).removeprefix("Error: ")
             raise forms.ValidationError(f"Invalid options: {error}") from e
+        except SystemExit as e:
+            # --help & --version exit the parser
+            raise forms.ValidationError(
+                "Invalid options: --help and --version are not supported"
+            ) from e
         cleaned_data["args"] = args
         return cleaned_data
 
@@ -114,7 +123,8 @@ class ReadOnlyScheduleAdmin(ReadOnlyAdminMixin, ScheduleAdmin):
                 *form.cleaned_data["args"],
                 # same group as the scheduled runs of the command
                 group=command_name,
-                task_name=f"manual: {command_name} ({request.user})",
+                # Django Q's Task.name max_length
+                task_name=f"manual: {command_name} ({request.user})"[:100],
             )
             self.message_user(request, f"{command_name} queued (task {task_id})")
             return redirect(

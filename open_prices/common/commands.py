@@ -27,6 +27,11 @@ def run_scheduled_command(*args) -> str:
     stored by Django Q as the task result.
     """
     output = io.StringIO()
-    with redirect_stdout(output):
-        call_command(*args, stdout=output, stderr=output)
+    try:
+        with redirect_stdout(output):
+            call_command(*args, stdout=output, stderr=output)
+    except Exception as e:
+        # keep the output in the failed task's result (the traceback)
+        e.add_note(f"Command output:\n{truncate_output(output.getvalue())}")
+        raise
     return truncate_output(output.getvalue())

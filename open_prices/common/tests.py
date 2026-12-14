@@ -881,6 +881,23 @@ class RunScheduledCommandTest(TestCase):
         self.assertIn("long barcodes: done", output)
         self.assertIn("Long barcodes: 1 products & 2 prices deleted", output)
 
+    def test_keeps_the_output_when_the_command_fails(self):
+        from open_prices.common.commands import run_scheduled_command
+
+        def fail():
+            print("long barcodes: started")
+            raise ValueError("boom")
+
+        with patch(
+            "open_prices.moderation.rules.cleanup_products_with_long_barcodes",
+            side_effect=fail,
+        ):
+            with self.assertRaises(ValueError) as cm:
+                run_scheduled_command("cleanup_product_barcodes")
+        self.assertEqual(
+            cm.exception.__notes__, ["Command output:\nlong barcodes: started\n"]
+        )
+
     def test_truncate_output(self):
         from open_prices.common.commands import OUTPUT_MAX_LENGTH, truncate_output
 
@@ -954,3 +971,26 @@ class RunCommandAdminTest(TestCase):
         self.assertContains(response, "Invalid options: unrecognized arguments: --aply")
         self.assertFalse(Success.objects.exists())
         self.assertFalse(OrmQ.objects.exists())
+
+    def test_help_option(self):
+        from django_q.models import OrmQ, Success
+
+        for options in ["--help", "--version"]:
+            response = self.client.post(
+                self.url, {"command": "remove_duplicate_prices", "options": options}
+            )
+            self.assertContains(
+                response, "Invalid options: --help and --version are not supported"
+            )
+        self.assertFalse(Success.objects.exists())
+        self.assertFalse(OrmQ.objects.exists())
+
+    def test_long_username(self):
+        from django.contrib.auth import get_user_model
+        from django_q.models import Success
+
+        superuser = get_user_model().objects.create_superuser("a" * 150)
+        self.client.force_login(superuser)
+        self.client.post(self.url, {"command": "update_total_stats"})
+        task = Success.objects.get(group="update_total_stats")
+        self.assertEqual(len(task.name), 100)
