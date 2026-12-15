@@ -18,12 +18,13 @@ from open_prices.products.models import Product
 logger = logging.getLogger(__name__)
 
 
-def cleanup_products_with_long_barcodes():
+def cleanup_products_with_long_barcodes() -> tuple[int, int]:
     """
     Remove products (and their prices) that have (too) long barcodes
     - long barcode = more than 13 characters
     - only if the product has an unknown source (aka not from OxF)
     - only if the price came from the validation workflows
+    Returns the number of products & prices deleted
     """
     # init
     product_deleted_count = 0
@@ -51,16 +52,16 @@ def cleanup_products_with_long_barcodes():
                 product.delete()
                 product_deleted_count += 1
 
-    # recap
-    print(f"Deleted {product_deleted_count} products and {price_deleted_count} prices")
+    return product_deleted_count, price_deleted_count
 
 
-def cleanup_products_with_invalid_barcodes():
+def cleanup_products_with_invalid_barcodes() -> tuple[int, int]:
     """
     Remove products (and their prices) that have invalid barcodes
     invalid barcode = invalid check digit
     - only if the product has an unknown source (aka not from OxF)
     - only if the price came from the validation workflows
+    Returns the number of products & prices deleted
     """
     # init
     product_deleted_count = 0
@@ -94,21 +95,22 @@ def cleanup_products_with_invalid_barcodes():
                 product.delete()
                 product_deleted_count += 1
 
-    # recap
-    print(f"Deleted {product_deleted_count} products and {price_deleted_count} prices")
+    return product_deleted_count, price_deleted_count
 
 
-def create_flags_from_price_outliers(only_yesterday: bool = True):
+def create_flags_from_price_outliers(only_yesterday: bool = True) -> int:
     """Create flags for each price outlier detected.
 
     :param only_yesterday: if True, only look for outliers for prices that were
         created yesterday.
+    :return: the number of flags created
     """
     target_date = (
         (timezone.now() - timedelta(days=1)).date() if only_yesterday else None
     )
     outliers = list(find_outliers(target_date=target_date))
 
+    created_count = 0
     for price in outliers:
         is_higher = price.price >= price.median
         if (
@@ -128,3 +130,5 @@ def create_flags_from_price_outliers(only_yesterday: bool = True):
             ),
         )
         logger.info("New flag created for price outlier %s: %s", price.id, flag)
+        created_count += 1
+    return created_count

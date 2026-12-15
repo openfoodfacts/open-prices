@@ -617,8 +617,8 @@ class TaskSchedulesTest(TestCase):
         )
         # task with an outdated cron
         Schedule.objects.create(
-            name="fix_proof_fields_task",
-            func="open_prices.common.tasks.fix_proof_fields_task",
+            name="dump_db_task",
+            func="open_prices.common.tasks.dump_db_task",
             schedule_type=Schedule.CRON,
             cron="40 2 * * *",
         )
@@ -791,6 +791,15 @@ class TaskSchedulesTest(TestCase):
         mock_import_product_db.assert_called_once()
         self.assertEqual(mock_import_product_db.call_args.kwargs["flavor"], Flavor.opf)
         self.assertTrue(Success.objects.filter(group="import_product_db_opf").exists())
+
+    def test_clean_duplicate_history_schedule(self):
+        """The django-simple-history command runs with the scheduled options"""
+        from django.core.management import call_command
+
+        from open_prices.common.tasks import get_command_schedules
+
+        _, command_args = get_command_schedules()["clean_duplicate_history"]
+        call_command(*command_args)
 
     def test_command_schedule_stores_the_command_result(self):
         """The value returned by the command is stored as the task result"""

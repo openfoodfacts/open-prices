@@ -9,6 +9,7 @@ import unittest
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -156,6 +157,14 @@ class ProofDraftQuerySetTest(TestCase):
     def test_draft_to_delete(self):
         self.assertEqual(Proof.objects.draft_to_delete().count(), 0)
         self.assertEqual(Proof.all_objects.draft_to_delete().count(), 1)
+
+    def test_cleanup_draft_proofs_command(self):
+        # deleted with the proof (cascade), but not counted as a proof
+        ProofPredictionFactory(proof=self.proof_draft_old)
+        result = management.call_command("cleanup_draft_proofs")
+        self.assertEqual(result, "Deleted 1 draft proofs")
+        self.assertEqual(Proof.all_objects.count(), 3)
+        self.assertFalse(Proof.all_objects.filter(id=self.proof_draft_old.id).exists())
 
 
 class ProofQuerySetTest(TestCase):
@@ -676,7 +685,7 @@ class ProofPropertyTest(TestCase):
         self.assertTrue(self.proof_receipt.date is None)
         self.assertTrue(self.proof_receipt.currency is None)
         self.assertEqual(self.proof_receipt.price_count, 1)
-        self.proof_receipt.set_missing_fields_from_prices()
+        self.assertTrue(self.proof_receipt.set_missing_fields_from_prices())
         self.assertEqual(self.proof_receipt.location, self.location_osm_1)
         self.assertEqual(
             self.proof_receipt.date, self.proof_receipt.prices.first().date
@@ -695,6 +704,20 @@ class ProofPropertyTest(TestCase):
         self.assertTrue(proof.location is None)
         self.assertEqual(proof.date, proof.prices.first().date)
         self.assertEqual(proof.currency, proof.prices.first().currency)
+
+    def test_set_missing_fields_from_prices_with_online_location(self):
+        location_online = LocationFactory(type=location_constants.TYPE_ONLINE)
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        PriceFactory(
+            proof_id=proof.id,
+            location_id=location_online.id,
+            location_osm_id=None,
+            location_osm_type=None,
+        )
+        proof.refresh_from_db()
+        self.assertTrue(proof.set_missing_fields_from_prices())  # date & currency
+        # the location can't be filled from the ONLINE location: nothing to do
+        self.assertFalse(proof.set_missing_fields_from_prices())
 
 
 class ProofModelUpdateTest(TestCase):
@@ -3439,3 +3462,21 @@ class PriceTagMLSignalTest(TestCase):
     @override_settings(ENABLE_ML_PREDICTIONS=False)
     def test_ml_predictions_disabled(self):
         self.assertEqual(self.get_queued_tasks(), [])
+
+
+class FixProofFieldsCommandTest(TestCase):
+    def test_fix_proof_fields(self):
+        # only the proofs without location, but with prices
+        proof_without_location = ProofFactory()
+        PriceFactory(proof_id=proof_without_location.id)
+        Proof.objects.filter(id=proof_without_location.id).update(location=None)
+        ProofFactory()  # without prices
+        with patch.object(
+            Proof, "set_missing_fields_from_prices", autospec=True, return_value=True
+        ) as mock_set_missing_fields:
+            result = management.call_command("fix_proof_fields")
+        self.assertEqual(result, "1 proofs fixed")
+        mock_set_missing_fields.assert_called_once()
+        self.assertEqual(
+            mock_set_missing_fields.call_args.args[0].id, proof_without_location.id
+        )

@@ -7,11 +7,6 @@ from django_q.tasks import schedule
 from open_prices.badges.models import Badge
 from open_prices.challenges.models import Challenge
 from open_prices.common.export_data import export_public_data
-from open_prices.common.history import history_clean_duplicate_command
-from open_prices.moderation import rules as moderation_rules
-from open_prices.moderation.rules import create_flags_from_price_outliers
-from open_prices.prices.models import PriceStatistics5y
-from open_prices.proofs.models import Proof
 from open_prices.users.models import User
 
 logger = logging.getLogger(__name__)
@@ -26,22 +21,6 @@ def update_badge_task():
     User.update_badge_count_task()
 
 
-def fix_proof_fields_task():
-    """
-    Proofs uploaded via the (old) mobile app lack location/date/currency fields
-    Fill these fields using the proof's prices
-    """
-    for proof in Proof.objects.with_stats().filter(
-        price_count_annotated__gte=1, location=None
-    ):
-        proof.set_missing_fields_from_prices()
-
-
-def moderation_tasks():
-    moderation_rules.cleanup_products_with_long_barcodes()
-    moderation_rules.cleanup_products_with_invalid_barcodes()
-
-
 def dump_db_task():
     """
     Dump the database as JSONL files to the data directory
@@ -49,39 +28,11 @@ def dump_db_task():
     export_public_data()
 
 
-def proof_draft_cleanup_task():
-    """
-    Delete draft proofs older than 1 hour.
-    """
-    deleted_count, _ = Proof.all_objects.draft_to_delete().delete()
-    logger.info(f"Deleted {deleted_count} draft proofs")
-
-
-def history_cleanup_task():
-    history_clean_duplicate_command()
-
-
-def create_flags_from_price_outliers_and_update_view():
-    """Create flag associated with detected price outliers, for prices that were
-    created the day before.
-    Then refresh the `price_statistics_5y` materialized view."""
-    logger.info("Running create_flags_from_price_outliers task")
-    create_flags_from_price_outliers()
-    logger.info("Refreshing materialized view...")
-    PriceStatistics5y.refresh_materialized_view()
-
-
 CRON_SCHEDULES = {
     # daily
     "dump_db_task": ("0 23 * * *", {}),
-    "create_flags_from_price_outliers_and_update_view": ("30 0 * * *", {}),
-    "fix_proof_fields_task": ("0 1 * * *", {}),
-    "moderation_tasks": ("10 1 * * *", {}),
-    "history_cleanup_task": ("20 1 * * *", {}),
     "update_challenge_task": ("30 1 * * *", {}),
     "update_badge_task": ("5 2 * * *", {}),
-    # every 5 minutes
-    "proof_draft_cleanup_task": ("*/5 * * * *", {}),
 }
 
 TASK_FUNC_PREFIX = "open_prices.common.tasks."
@@ -95,12 +46,31 @@ def get_command_schedules() -> dict[str, tuple[str, list[str]]]:
     """
     command_schedules = {
         # daily
+        "create_flags_from_price_outliers": (
+            "30 0 * * *",
+            ["create_flags_from_price_outliers"],
+        ),
+        "fix_proof_fields": ("0 1 * * *", ["fix_proof_fields"]),
+        "cleanup_product_barcodes": ("10 1 * * *", ["cleanup_product_barcodes"]),
+        # django-simple-history: a historical record is created on every save,
+        # even if no field changed: delete these duplicates (of the last 2 days)
+        "clean_duplicate_history": (
+            "20 1 * * *",
+            [
+                "clean_duplicate_history",
+                "--auto",
+                f"--minutes={2 * 24 * 60}",
+                "--verbosity=0",
+            ],
+        ),
         "update_user_counts": ("0 2 * * *", ["update_user_counts"]),
         "update_total_stats": ("10 2 * * *", ["update_total_stats"]),
         # every start of the week
         "update_price_category_tags": ("15 2 * * 1", ["update_price_category_tags"]),
         "update_location_counts": ("20 2 * * 1", ["update_location_counts"]),
         "update_product_counts": ("30 2 * * 1", ["update_product_counts"]),
+        # every 5 minutes
+        "cleanup_draft_proofs": ("*/5 * * * *", ["cleanup_draft_proofs"]),
     }
     # daily imports of the OxF dumps: disabled in production (the products are
     # kept in sync with the Redis stream, see run_update_listener)
