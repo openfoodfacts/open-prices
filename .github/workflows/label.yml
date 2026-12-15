@@ -25,9 +25,12 @@ jobs:
       pull-requests: write
 
     steps:
+    # outside the workspace: the artifact could contain a .github/labeler.yml,
+    # which the labeler would read instead of fetching the one from main
     - uses: actions/download-artifact@v8.0.2
       with:
         name: pr-number
+        path: ${{ runner.temp }}/pr-artifact
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
     # the artifact comes from PR code: check the number is an integer,
@@ -40,7 +43,7 @@ jobs:
         REPO: ${{ github.repository }}
         RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       run: |
-        PR_NUMBER=$(cat pr-number.txt)
+        PR_NUMBER=$(cat "$RUNNER_TEMP/pr-artifact/pr-number.txt")
         if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
           echo "Invalid PR number: $PR_NUMBER"
           exit 1
