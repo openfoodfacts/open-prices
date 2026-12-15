@@ -1438,6 +1438,27 @@ class PriceCommandTest(TestCase):
             self.assertEqual(price.product_code, "0123456789100")
             self.assertEqual(price.product_id, Product.objects.first().id)
 
+    def test_remove_duplicate_prices_command(self):
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        for _ in range(2):
+            PriceFactory(
+                type=price_constants.TYPE_PRODUCT,
+                product_code="0123456789100",
+                price=1.5,
+                proof=proof,
+                location=proof.location,
+            )
+        # dry run (default): nothing deleted
+        output = call_command("remove_duplicate_prices", "--verbosity=0")
+        self.assertEqual(
+            output,
+            "(dry run) Would delete 1 duplicate prices, would update 0 price tags",
+        )
+        self.assertEqual(proof.prices.count(), 2)
+        output = call_command("remove_duplicate_prices", "--apply", "--verbosity=0")
+        self.assertEqual(output, "Deleted 1 duplicate prices, updated 0 price tags")
+        self.assertEqual(proof.prices.count(), 1)
+
 
 class TestOutlierDetection(TestCase):
     @classmethod

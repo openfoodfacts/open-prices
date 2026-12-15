@@ -38,12 +38,12 @@ Duplicates are kept in the database. API consumers can hide them with the `dupli
 
 If a duplicate price is edited and no longer matches, the `duplicate_of` field is reset. When the original price is deleted, its duplicates are re-evaluated.
 
-### Cleanup (manual)
+### Cleanup
 
-Two management commands are available (not scheduled, run with `make cli args='<command>'`):
+Two management commands are available (run with `make cli args='<command>'`):
 
-- `update_duplicate_of_field`: (re)compute `duplicate_of` on existing prices
-- `remove_duplicate_prices`: delete duplicate prices coming from the same `PRICE_TAG` proof (same `product_code` & `price`), keeping the one with the lowest ID. Dry run by default, use `--apply` to delete
+- `update_duplicate_of_field`: (re)compute `duplicate_of` on existing prices (not scheduled)
+- `remove_duplicate_prices`: delete duplicate prices coming from the same `PRICE_TAG` proof (same `product_code` & `price`), keeping the one with the lowest ID. Dry run by default, use `--apply` to delete. Scheduled weekly (with `--apply`), before the price tag & receipt item matching commands
 
 ## Duplicate proofs 🖼️
 

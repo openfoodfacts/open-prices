@@ -775,6 +775,26 @@ class TaskSchedulesTest(TestCase):
         _, command_args = get_scheduled_commands()["clean_duplicate_history"]
         call_command(*command_args)
 
+    def test_matching_and_duplicates_schedules(self):
+        """The weekly matching & duplicates commands only return a summary
+        (--verbosity=0), stored as the task result"""
+        from open_prices.common.scheduled_commands import (
+            get_scheduled_commands,
+            run_scheduled_command,
+        )
+
+        scheduled_commands = get_scheduled_commands()
+        for schedule_name, summary_start in [
+            ("remove_duplicate_prices", "Deleted "),
+            ("match_price_tags_with_existing_prices", "Matched "),
+            ("match_receipt_items_with_existing_prices", "Matched "),
+        ]:
+            with self.subTest(schedule_name=schedule_name):
+                _, command_args = scheduled_commands[schedule_name]
+                output = run_scheduled_command(*command_args).strip()
+                self.assertTrue(output.startswith(summary_start))
+                self.assertNotIn("\n", output)
+
     def test_command_schedule_stores_the_command_result(self):
         """The value returned by the command is stored as the task result"""
         from django.utils import timezone

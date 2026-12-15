@@ -2180,14 +2180,36 @@ class PriceTagMatchingUtilsTest(TestCase):
         self.assertEqual(len(matches), 2)
 
     def test_match_price_tags_with_existing_prices_command(self):
-        management.call_command(
+        output = management.call_command(
             "match_price_tags_with_existing_prices", "--dry-run", stdout=io.StringIO()
         )
+        self.assertEqual(
+            output,
+            "(dry run) Matched 2 price tags on 1 proofs "
+            "(product: 1, category: 1, price_only: 0)",
+        )
         self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 0)
-        management.call_command(
+        output = management.call_command(
             "match_price_tags_with_existing_prices", stdout=io.StringIO()
         )
+        self.assertTrue(output.startswith("Matched 2 price tags on 1 proofs"))
         self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 2)
+
+    def test_match_price_tags_with_existing_prices_command_days(self):
+        # no recent activity on the proof: skipped with --days
+        old = timezone.now() - timedelta(days=10)
+        Price.objects.filter(proof=self.proof).update(created=old)
+        PriceTag.objects.filter(proof=self.proof).update(created=old)
+        output = management.call_command(
+            "match_price_tags_with_existing_prices", "--days=8", "--verbosity=0"
+        )
+        self.assertTrue(output.startswith("Matched 0 price tags on 0 proofs"))
+        # a new price: the proof is processed again
+        Price.objects.filter(id=self.price_product.id).update(created=timezone.now())
+        output = management.call_command(
+            "match_price_tags_with_existing_prices", "--days=8", "--verbosity=0"
+        )
+        self.assertTrue(output.startswith("Matched 2 price tags on 1 proofs"))
 
 
 class GetProductCodesFromExistingPricesTest(TestCase):
@@ -2921,11 +2943,12 @@ class ReceiptItemMatchingUtilsTest(TestCase):
         )
 
     def test_match_receipt_items_with_existing_prices_command(self):
-        management.call_command(
+        output = management.call_command(
             "match_receipt_items_with_existing_prices",
             "--dry-run",
             stdout=io.StringIO(),
         )
+        self.assertEqual(output, "(dry run) Matched 1 receipt items on 1 proofs")
         self.assertEqual(
             self.proof.receipt_items.filter(price__isnull=False).count(), 0
         )
@@ -2935,6 +2958,21 @@ class ReceiptItemMatchingUtilsTest(TestCase):
         self.assertEqual(
             self.proof.receipt_items.filter(price__isnull=False).count(), 1
         )
+
+    def test_match_receipt_items_with_existing_prices_command_days(self):
+        # no recent activity on the proof: skipped with --days
+        old = timezone.now() - timedelta(days=10)
+        Price.objects.filter(proof=self.proof).update(created=old)
+        ReceiptItem.objects.filter(proof=self.proof).update(created=old)
+        output = management.call_command(
+            "match_receipt_items_with_existing_prices", "--days=8", "--verbosity=0"
+        )
+        self.assertEqual(output, "Matched 0 receipt items on 0 proofs")
+        # without --days: all the proofs
+        output = management.call_command(
+            "match_receipt_items_with_existing_prices", "--verbosity=0"
+        )
+        self.assertEqual(output, "Matched 1 receipt items on 1 proofs")
 
     def test_match_receipt_items_with_existing_prices_command_batches(self):
         proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT)
