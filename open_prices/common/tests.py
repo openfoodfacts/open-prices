@@ -644,11 +644,10 @@ class TaskSchedulesTest(TestCase):
             schedule_type=Schedule.CRON,
             cron="0 3 * * *",
         )
-        # schedule not managed by common.scheduled_commands
+        # other schedules (e.g. created before the admin was read-only)
         Schedule.objects.create(
             name="other_task", func="other.module.task", schedule_type=Schedule.ONCE
         )
-        # command scheduled in the admin (with Django's call_command)
         Schedule.objects.create(
             name="admin_command",
             func="django.core.management.call_command",
@@ -662,9 +661,9 @@ class TaskSchedulesTest(TestCase):
 
         self.assertFalse(Schedule.objects.filter(name="update_badge_task").exists())
         self.assertFalse(Schedule.objects.filter(name="removed_command").exists())
-        self.assertTrue(Schedule.objects.filter(name="other_task").exists())
-        self.assertTrue(Schedule.objects.filter(name="admin_command").exists())
-        self.assertEqual(Schedule.objects.count(), len(scheduled_commands) + 2)
+        self.assertFalse(Schedule.objects.filter(name="other_task").exists())
+        self.assertFalse(Schedule.objects.filter(name="admin_command").exists())
+        self.assertEqual(Schedule.objects.count(), len(scheduled_commands))
         self.assertIn("import_product_db_opf", scheduled_commands)
         for schedule_name, (schedule_cron, command_args) in scheduled_commands.items():
             command_schedule = Schedule.objects.get(name=schedule_name)

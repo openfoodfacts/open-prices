@@ -3,13 +3,7 @@ from contextlib import redirect_stdout
 
 from django.conf import settings
 from django.core.management import call_command
-from django.db.models import Q
 from django_q.models import Schedule
-from django_q.tasks import schedule
-
-# the former scheduled tasks (functions of the former common/tasks.py module),
-# replaced by commands (#1705): their schedules are deleted by sync_scheduled_commands()
-TASK_FUNC_PREFIX = "open_prices.common.tasks."
 
 
 def get_scheduled_commands() -> dict[str, tuple[str, list[str]]]:
@@ -95,9 +89,6 @@ def run_scheduled_command(*args) -> str:
     Run a management command with Django Q: scheduled (see get_scheduled_commands),
     or launched from the admin (see common/admin.py).
 
-    A dedicated function (rather than Django's call_command) identifies the
-    schedules managed by sync_scheduled_commands().
-
     Returns the command output (self.stdout, print() & the returned value),
     stored by Django Q as the task result.
     """
@@ -117,59 +108,32 @@ def run_scheduled_command(*args) -> str:
 COMMAND_FUNC = "open_prices.common.scheduled_commands.run_scheduled_command"
 
 
-def sync_schedule(name: str, cron: str, command_args: list[str]) -> None:
-    """
-    Create the Django Q (cron) schedule of a command,
-    or update its func, cron & args
-    """
-    args = tuple(command_args)
-    command_schedule = Schedule.objects.filter(name=name).first()
-    if not command_schedule:
-        schedule(
-            COMMAND_FUNC,
-            *args,
-            name=name,
-            schedule_type=Schedule.CRON,
-            cron=cron,
-            # wait for the next cron run (instead of running it right away)
-            next_run=Schedule(
-                schedule_type=Schedule.CRON, cron=cron
-            ).calculate_next_run(),
-        )
-        print(f"Scheduled command {name} created with cron {cron}")
-    elif (
-        command_schedule.func != COMMAND_FUNC
-        or command_schedule.schedule_type != Schedule.CRON
-        or command_schedule.cron != cron
-        or command_schedule.args != str(args)
-        or command_schedule.kwargs not in (None, "", str({}))
-    ):
-        command_schedule.func = COMMAND_FUNC
-        command_schedule.schedule_type = Schedule.CRON
-        command_schedule.cron = cron
-        command_schedule.args = str(args)
-        command_schedule.kwargs = str({})
-        command_schedule.next_run = command_schedule.calculate_next_run()
-        command_schedule.save()
-        print(f"Scheduled command {name} updated with cron {cron}")
-
-
 def sync_scheduled_commands():
     """
-    Sync the Django Q schedules with get_scheduled_commands():
-    - create missing schedules
-    - update the func, cron & args of existing schedules
-    - delete the schedules of the commands that were removed or renamed
-      (and of the former tasks)
-    Run at each deploy, with the sync_scheduled_commands command
-    (make sync-scheduled-commands)
+    Sync the Django Q schedules with get_scheduled_commands() (at each deploy,
+    make sync-scheduled-commands): unchanged schedules are left as is (next run)
     """
     scheduled_commands = get_scheduled_commands()
-    for schedule_name, (schedule_cron, command_args) in scheduled_commands.items():
-        sync_schedule(schedule_name, schedule_cron, command_args)
-
-    for task_schedule in Schedule.objects.filter(
-        Q(func=COMMAND_FUNC) | Q(func__startswith=TASK_FUNC_PREFIX)
-    ).exclude(func=COMMAND_FUNC, name__in=scheduled_commands.keys()):
-        task_schedule.delete()
-        print(f"Scheduled command {task_schedule.name} deleted")
+    for name, (cron, command_args) in scheduled_commands.items():
+        fields = {
+            "func": COMMAND_FUNC,
+            "args": str(tuple(command_args)),
+            "kwargs": None,
+            "schedule_type": Schedule.CRON,
+            "cron": cron,
+        }
+        if not Schedule.objects.filter(name=name, **fields).exists():
+            Schedule.objects.update_or_create(
+                name=name,
+                defaults={
+                    **fields,
+                    # wait for the next cron run (instead of running it right away)
+                    "next_run": Schedule(**fields).calculate_next_run(),
+                },
+            )
+            print(f"Scheduled command {name} synced with cron {cron}")
+    # the admin is read-only: the other schedules are obsolete (e.g. the former tasks)
+    obsolete_schedules = Schedule.objects.exclude(name__in=scheduled_commands)
+    for name in obsolete_schedules.values_list("name", flat=True):
+        print(f"Scheduled command {name} deleted")
+    obsolete_schedules.delete()
