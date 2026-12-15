@@ -809,3 +809,60 @@ class CountsTest(TestCase):
         self.assertEqual(products[0].price_count, 0)
         # nothing changed
         self.assertEqual(bulk_update_counts(queryset, ["price_count"], batch_size=2), 0)
+
+
+class ScheduleAdminTest(TestCase):
+    """The Django Q schedules are read-only in the admin"""
+
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from django_q.models import Schedule
+
+        self.client.force_login(
+            get_user_model().objects.create_superuser("admin", "admin@example.com")
+        )
+        self.schedule = Schedule.objects.create(
+            name="update_total_stats",
+            func="open_prices.common.commands.run_scheduled_command",
+            args="('update_total_stats',)",
+            schedule_type=Schedule.CRON,
+            cron="10 2 * * *",
+        )
+
+    def test_list_and_view(self):
+        response = self.client.get(reverse("admin:django_q_schedule_changelist"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "update_total_stats")
+        self.assertNotContains(response, reverse("admin:django_q_schedule_add"))
+        response = self.client.get(
+            reverse("admin:django_q_schedule_change", args=[self.schedule.id])
+        )
+        self.assertEqual(response.status_code, 200)  # view only
+
+    def test_no_add_change_delete(self):
+        from django_q.models import Schedule
+
+        response = self.client.get(reverse("admin:django_q_schedule_add"))
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            reverse("admin:django_q_schedule_change", args=[self.schedule.id]),
+            {"name": "update_total_stats", "cron": "0 0 * * *"},
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            reverse("admin:django_q_schedule_delete", args=[self.schedule.id]),
+            {"post": "yes"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.schedule.refresh_from_db()
+        self.assertEqual(self.schedule.cron, "10 2 * * *")
+        # bulk "delete selected" action: not available
+        response = self.client.post(
+            reverse("admin:django_q_schedule_changelist"),
+            {
+                "action": "delete_selected",
+                "_selected_action": [self.schedule.id],
+                "post": "yes",
+            },
+        )
+        self.assertTrue(Schedule.objects.filter(id=self.schedule.id).exists())
