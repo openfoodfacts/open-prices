@@ -371,7 +371,7 @@ class ProofUploadApiTest(TestCase):
         cls.url = reverse("api:proofs-upload")
         cls.user_session = SessionFactory()
         cls.data = {
-            "file": create_fake_image(color="black"),  # open("filename.webp", "rb"),
+            "file": create_fake_image(color="black"),
             **PROOF_RECEIPT,
             "price_count": 15,
             "source": "test",
