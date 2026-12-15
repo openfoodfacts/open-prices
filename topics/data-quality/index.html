@@ -779,10 +779,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#cleanup-manual" class="md-nav__link">
+  <a href="#cleanup" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Cleanup (manual)
+        Cleanup
       
     </span>
   </a>
@@ -818,7 +818,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#cleanup-manual_1" class="md-nav__link">
+  <a href="#cleanup-manual" class="md-nav__link">
     <span class="md-ellipsis">
       
         Cleanup (manual)
@@ -1531,10 +1531,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#cleanup-manual" class="md-nav__link">
+  <a href="#cleanup" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Cleanup (manual)
+        Cleanup
       
     </span>
   </a>
@@ -1570,7 +1570,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#cleanup-manual_1" class="md-nav__link">
+  <a href="#cleanup-manual" class="md-nav__link">
     <span class="md-ellipsis">
       
         Cleanup (manual)
@@ -1675,18 +1675,18 @@
 <p>On each save, a price is marked as a duplicate (<code>duplicate_of</code> field) of an older price if they share the same type, location, date, currency, price fields (<code>price</code>, <code>price_per</code>, discount fields), product (<code>product_code</code> or <code>category_tag</code>), <code>labels_tags</code> and <code>origins_tags</code>. Prices without a location or a date are never considered duplicates.</p>
 <p>Duplicates are kept in the database. API consumers can hide them with the <code>duplicate_of__isnull=true</code> filter.</p>
 <p>If a duplicate price is edited and no longer matches, the <code>duplicate_of</code> field is reset. When the original price is deleted, its duplicates are re-evaluated.</p>
-<h3 id="cleanup-manual">Cleanup (manual)</h3>
-<p>Two management commands are available (not scheduled, run with <code>make cli args='&lt;command&gt;'</code>):</p>
+<h3 id="cleanup">Cleanup</h3>
+<p>Two management commands are available (run with <code>make cli args='&lt;command&gt;'</code>):</p>
 <ul>
-<li><code>update_duplicate_of_field</code>: (re)compute <code>duplicate_of</code> on existing prices</li>
-<li><code>remove_duplicate_prices</code>: delete duplicate prices coming from the same <code>PRICE_TAG</code> proof (same <code>product_code</code> &amp; <code>price</code>), keeping the one with the lowest ID. Dry run by default, use <code>--apply</code> to delete</li>
+<li><code>update_duplicate_of_field</code>: (re)compute <code>duplicate_of</code> on existing prices (not scheduled)</li>
+<li><code>remove_duplicate_prices</code>: delete duplicate prices coming from the same <code>PRICE_TAG</code> proof (same <code>product_code</code> &amp; <code>price</code>), keeping the one with the lowest ID. Dry run by default, use <code>--apply</code> to delete. Scheduled weekly (with <code>--apply</code>), before the price tag &amp; receipt item matching commands</li>
 </ul>
 <h2 id="duplicate-proofs">Duplicate proofs 🖼️</h2>
 <h3 id="detection-on-upload">Detection (on upload)</h3>
 <p>The MD5 hash of each uploaded image is stored (<code>image_md5_hash</code> field).</p>
 <p>When a user uploads a proof with the same image hash, type, location and date as one of their existing proofs, the new file is discarded and the existing proof is returned (with <code>"detail": "duplicate"</code>).</p>
 <p>Only exact copies are detected: the same image uploaded by another user, or a new photo of the same receipt, is not considered a duplicate.</p>
-<h3 id="cleanup-manual_1">Cleanup (manual)</h3>
+<h3 id="cleanup-manual">Cleanup (manual)</h3>
 <p>Two management commands are available (not scheduled, run with <code>make cli args='&lt;command&gt;'</code>):</p>
 <ul>
 <li><code>compute_missing_image_hash</code>: compute the image hash of older proofs that don't have it yet</li>

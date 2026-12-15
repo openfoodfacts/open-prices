@@ -1700,7 +1700,7 @@
 <p>Prices &amp; proofs in a challenge are tagged with <code>challenge-&lt;id&gt;</code> (e.g. <code>challenge-12</code>) in their <code>tags</code> field. These tags are set automatically, they cannot be edited via the API:</p>
 <ul>
 <li>on price creation (async task): the price (and its proof) is tagged for each <code>ONGOING</code> challenge it matches</li>
-<li>daily (<code>update_challenge_task</code>): all matching prices &amp; proofs are tagged, for challenges that are not completed or completed less than 7 days ago (after that, the challenge is "frozen")</li>
+<li>daily (<code>update_challenges</code> command): all matching prices &amp; proofs are tagged, for challenges that are not completed or completed less than 7 days ago (after that, the challenge is "frozen")</li>
 </ul>
 <p>Note: tags are only added, never removed (e.g. if a price is edited and no longer matches the challenge).</p>
 <p>The tags can be used to filter the API, e.g. <code>/api/v1/prices?tags__contains=challenge-12</code>.</p>
@@ -1710,7 +1710,7 @@
 <h2 id="badges">Badges 🎖️</h2>
 <p>Badges reward contributors who reach a threshold on a given metric, e.g. "10 receipts uploaded". They are created by admins (in the Django admin).</p>
 <p>see <a href="https://prices.openfoodfacts.org/badges">https://prices.openfoodfacts.org/badges</a></p>
-<p>Every day (<code>update_badge_task</code>), users who have reached a badge threshold are given the badge. Badges are never taken away.</p>
+<p>Every day (<code>update_badges</code> command), users who have reached a badge threshold are given the badge. Badges are never taken away.</p>
 <p>See <code>open_prices/badges/</code> &amp; <code>/api/v1/badges</code></p>
 <h2 id="rankings">Rankings 🏅</h2>
 <p>We have a simple overall contributor ranking, as well as challenge-specific rankings (see <a href="#challenge-stats">Challenge stats</a>)</p>
