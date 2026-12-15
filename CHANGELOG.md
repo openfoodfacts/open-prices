@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.124.0](https://github.com/openfoodfacts/open-prices/compare/v1.123.1...v1.124.0) (2026-12-15)
+
+
+### Features
+
+* **API:** rate limit anonymous requests per IP ([#1746](https://github.com/openfoodfacts/open-prices/issues/1746)) ([adad18c](https://github.com/openfoodfacts/open-prices/commit/adad18c3c4ef5483f74dd18bd606d8fbeb102d29))
+
+
+### Bug Fixes
+
+* **Proofs:** matching scripts: load the proof ids first instead of iterating a server-side cursor ([#1733](https://github.com/openfoodfacts/open-prices/issues/1733)) ([874ead8](https://github.com/openfoodfacts/open-prices/commit/874ead8685bd683e74b338aad7fda8aa20af50c1))
+
+
+### Technical
+
+* **Dependabot:** ignore Django 6.0 & 6.1 (wait for the 6.2 LTS) ([#1724](https://github.com/openfoodfacts/open-prices/issues/1724)) ([4453125](https://github.com/openfoodfacts/open-prices/commit/44531255a9767e92d74da966e2962c62f9c190cb))
+* **Django:** add django.contrib.postgres to INSTALLED_APPS (required for ArrayField in Django 6) ([#1725](https://github.com/openfoodfacts/open-prices/issues/1725)) ([8f8d741](https://github.com/openfoodfacts/open-prices/commit/8f8d741e1bb18679c96805f6b6e54d33880fb8e3))
+* **Prices:** add an index on product_code to speed up the product_code filter ([#1747](https://github.com/openfoodfacts/open-prices/issues/1747)) ([558e27d](https://github.com/openfoodfacts/open-prices/commit/558e27d2603b3f25ab1cb139f7bfdc22df93d740))
+* **Products:** add an index on price_count to speed up the price_count filter & ordering ([#1745](https://github.com/openfoodfacts/open-prices/issues/1745)) ([1859c05](https://github.com/openfoodfacts/open-prices/commit/1859c05baa68eed6a1fdfe337a7d69dc153b1690))
+* **Tasks:** Admin: Django Q schedules are read-only (defined in the code) ([#1720](https://github.com/openfoodfacts/open-prices/issues/1720)) ([b366f48](https://github.com/openfoodfacts/open-prices/commit/b366f48b5414e1d542dc7a185e7fa4c0d80a96df))
+* **Tasks:** Admin: run a management command once (async with Django Q, output stored as the task result) ([#1721](https://github.com/openfoodfacts/open-prices/issues/1721)) ([e421e7a](https://github.com/openfoodfacts/open-prices/commit/e421e7a6c738858c384c45df05cab4073846e8c0))
+* **Tasks:** convert the challenge, badge & export tasks to scheduled management commands (no more task functions) ([#1716](https://github.com/openfoodfacts/open-prices/issues/1716)) ([38d50fe](https://github.com/openfoodfacts/open-prices/commit/38d50fe9b344fb3962b53756af22a4320ca216ad))
+* **Tasks:** convert the moderation & cleanup tasks to scheduled management commands ([#1715](https://github.com/openfoodfacts/open-prices/issues/1715)) ([1ebe0dc](https://github.com/openfoodfacts/open-prices/commit/1ebe0dcca7607c8494590f20a7d0aee85939ff7f))
+* **Tasks:** convert the stats & count tasks to scheduled management commands ([#1714](https://github.com/openfoodfacts/open-prices/issues/1714)) ([9eaf049](https://github.com/openfoodfacts/open-prices/commit/9eaf049b5a6c4ac3bdfa43b6185d8d82d66d692a))
+* **Tasks:** Proofs: schedule the matching & remove_duplicate_prices commands weekly (summary as the task result) ([#1734](https://github.com/openfoodfacts/open-prices/issues/1734)) ([92c38fb](https://github.com/openfoodfacts/open-prices/commit/92c38fbb891592a19fe79a48f6d50040a1b55e24))
+* **Tasks:** schedule management commands with Django Q, starting with the import_product_db command (only if enabled in the settings) ([#1713](https://github.com/openfoodfacts/open-prices/issues/1713)) ([e0289ba](https://github.com/openfoodfacts/open-prices/commit/e0289ba079b3b5f159067b37b9b60133d759224c))
+* **Tasks:** sync the scheduled commands with a sync_scheduled_commands command, run at each deploy (instead of on import) ([#1737](https://github.com/openfoodfacts/open-prices/issues/1737)) ([a7e70be](https://github.com/openfoodfacts/open-prices/commit/a7e70be05b7a067bf9bae623116be0e1b6593b7d))
+
 ## [1.123.1](https://github.com/openfoodfacts/open-prices/compare/v1.123.0...v1.123.1) (2026-12-13)
 
 
