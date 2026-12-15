@@ -66,7 +66,7 @@ class ChallengeQuerySet(models.QuerySet):
         - Data updated? categories_full, labels_full, price/proof tags, stats
         - We stop updating ("freeze") completed challenges after a delay
 
-        Usage: see open_prices/common/tasks.py:update_challenge_task
+        Usage: see the update_challenges command
         """
         CHALLENGE_COMPLETED_FREEZE_DELAY_IN_DAYS = 7
         return self.with_status().filter(
@@ -170,13 +170,17 @@ class Challenge(models.Model):
         """
         - Update challenge categories_full, labels_full, price/proof tags, stats
         - Some challenges are skipped (see queryset)
+        Returns the number of challenges updated
         """
+        updated_count = 0
         for challenge in cls.objects.for_update_task():
             challenge.calculate_categories_full()
             challenge.calculate_labels_full()
             challenge.set_price_tags()  # will only apply on 'ONGOING' challenges
             challenge.set_proof_tags()  # will only apply based on price 'challenge' tags
             challenge.calculate_stats()
+            updated_count += 1
+        return updated_count
 
     @property
     def start_date_with_time(self):

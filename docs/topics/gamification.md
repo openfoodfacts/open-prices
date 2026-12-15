@@ -52,7 +52,7 @@ A proof is in a challenge if at least one of its prices is.
 Prices & proofs in a challenge are tagged with `challenge-<id>` (e.g. `challenge-12`) in their `tags` field. These tags are set automatically, they cannot be edited via the API:
 
 - on price creation (async task): the price (and its proof) is tagged for each `ONGOING` challenge it matches
-- daily (`update_challenge_task`): all matching prices & proofs are tagged, for challenges that are not completed or completed less than 7 days ago (after that, the challenge is "frozen")
+- daily (`update_challenges` command): all matching prices & proofs are tagged, for challenges that are not completed or completed less than 7 days ago (after that, the challenge is "frozen")
 
 Note: tags are only added, never removed (e.g. if a price is edited and no longer matches the challenge).
 
@@ -70,7 +70,7 @@ Badges reward contributors who reach a threshold on a given metric, e.g. "10 rec
 
 see [https://prices.openfoodfacts.org/badges](https://prices.openfoodfacts.org/badges)
 
-Every day (`update_badge_task`), users who have reached a badge threshold are given the badge. Badges are never taken away.
+Every day (`update_badges` command), users who have reached a badge threshold are given the badge. Badges are never taken away.
 
 See `open_prices/badges/` & `/api/v1/badges`
 

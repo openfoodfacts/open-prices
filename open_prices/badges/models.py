@@ -41,10 +41,13 @@ class Badge(models.Model):
         """
         1. Give badges to users based on their count fields
         2. Update badge field counts
+        Returns the number of badges given
         """
+        user_badge_count = UserBadge.objects.count()
         for badge in cls.objects.all():
             badge.update_user_badges()
             badge.update_user_count()
+        return UserBadge.objects.count() - user_badge_count
 
     def user_has_achieved(self, user: User) -> bool:
         """
