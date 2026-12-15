@@ -1,28 +1,45 @@
-# This workflow will triage pull requests and apply a label based on the
-# paths that are modified in the pull request.
-#
-# To use this workflow, you will need to set up a .github/labeler.yml
-# file with configuration.  For more information, see:
-# https://github.com/actions/labeler
+# Step 2/2 of the Pull Request Labeler (see label-collect.yml)
+# Triage pull requests and apply labels based on the paths they modify
+# (config: .github/labeler.yml, see https://github.com/actions/labeler).
+# Runs on workflow_run (from the default branch, with a write token)
+# instead of pull_request_target: no PR code is checked out or run,
+# and the artifact content is treated as untrusted (validated below).
+# https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
 
 name: 🏷️ Pull Request Labeler
 on:
-- pull_request_target
+  workflow_run:
+    workflows: ["🏷️ Pull Request Labeler (collect)"]
+    types: [completed]
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
   label:
     name: Auto-Labelling Pull Request
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-slim
     permissions:
+      actions: read  # download the artifact from the collect run
       contents: read
       pull-requests: write
 
     steps:
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: pr-number
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Validate PR number
+      id: pr
+      run: |
+        PR_NUMBER=$(cat pr-number.txt)
+        if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+          echo "Invalid PR number: $PR_NUMBER"
+          exit 1
+        fi
+        echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
     - uses: actions/labeler@v7.0.0
-      #if: github.event.pull_request.head.repo.full_name == github.repository
       with:
         repo-token: "${{ secrets.GITHUB_TOKEN }}"
+        pr-number: ${{ steps.pr.outputs.number }}
