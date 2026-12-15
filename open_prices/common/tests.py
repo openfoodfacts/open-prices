@@ -866,3 +866,131 @@ class ScheduleAdminTest(TestCase):
             },
         )
         self.assertTrue(Schedule.objects.filter(id=self.schedule.id).exists())
+
+
+class RunScheduledCommandTest(TestCase):
+    def test_returns_the_command_output(self):
+        from open_prices.common.commands import run_scheduled_command
+
+        with patch(
+            "open_prices.moderation.rules.cleanup_products_with_long_barcodes",
+            side_effect=lambda: print("long barcodes: done") or (1, 2),
+        ):
+            output = run_scheduled_command("cleanup_product_barcodes")
+        # print() & the returned value
+        self.assertIn("long barcodes: done", output)
+        self.assertIn("Long barcodes: 1 products & 2 prices deleted", output)
+
+    def test_keeps_the_output_when_the_command_fails(self):
+        from open_prices.common.commands import run_scheduled_command
+
+        def fail():
+            print("long barcodes: started")
+            raise ValueError("boom")
+
+        with patch(
+            "open_prices.moderation.rules.cleanup_products_with_long_barcodes",
+            side_effect=fail,
+        ):
+            with self.assertRaises(ValueError) as cm:
+                run_scheduled_command("cleanup_product_barcodes")
+        self.assertEqual(
+            cm.exception.__notes__, ["Command output:\nlong barcodes: started\n"]
+        )
+
+    def test_truncate_output(self):
+        from open_prices.common.commands import OUTPUT_MAX_LENGTH, truncate_output
+
+        self.assertEqual(truncate_output("short"), "short")
+        output = truncate_output("a" * OUTPUT_MAX_LENGTH + "THE END")
+        self.assertTrue(output.endswith("THE END"))
+        self.assertIn("[...]", output)
+
+
+class RunCommandAdminTest(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+
+        self.url = reverse("admin:django_q_schedule_run_command")
+        self.superuser = get_user_model().objects.create_superuser(
+            "admin", "admin@example.com"
+        )
+        self.client.force_login(self.superuser)
+
+    def test_button_and_form(self):
+        response = self.client.get(reverse("admin:django_q_schedule_changelist"))
+        self.assertContains(response, self.url)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        choices = [
+            value for value, _ in response.context["form"].fields["command"].choices
+        ]
+        self.assertIn("remove_duplicate_prices", choices)
+        self.assertIn("update_total_stats", choices)
+        self.assertNotIn("run_update_listener", choices)
+        self.assertNotIn("import_product_db", choices)
+        self.assertNotIn("migrate", choices)  # only the project commands
+
+    def test_superuser_only(self):
+        from django.contrib.auth import get_user_model
+
+        staff = get_user_model().objects.create_user("staff", is_staff=True)
+        self.client.force_login(staff)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
+    def test_run_command(self):
+        """The tests run with Q2_SYNC=True: the task is run right away"""
+        from django_q.models import Success
+
+        response = self.client.post(self.url, {"command": "update_total_stats"})
+        self.assertRedirects(
+            response,
+            reverse("admin:django_q_success_changelist") + "?q=update_total_stats",
+            fetch_redirect_response=False,
+        )
+        task = Success.objects.get(group="update_total_stats")
+        self.assertEqual(task.name, "manual: update_total_stats (admin)")
+        self.assertTrue(task.result.startswith("Total stats updated: "))
+
+    def test_run_command_with_options(self):
+        from django_q.models import Success
+
+        self.client.post(
+            self.url, {"command": "remove_duplicate_prices", "options": "--apply"}
+        )
+        task = Success.objects.get(group="remove_duplicate_prices")
+        self.assertEqual(task.args, ("remove_duplicate_prices", "--apply"))
+
+    def test_invalid_options(self):
+        from django_q.models import OrmQ, Success
+
+        response = self.client.post(
+            self.url, {"command": "remove_duplicate_prices", "options": "--aply"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Invalid options: unrecognized arguments: --aply")
+        self.assertFalse(Success.objects.exists())
+        self.assertFalse(OrmQ.objects.exists())
+
+    def test_help_option(self):
+        from django_q.models import OrmQ, Success
+
+        for options in ["--help", "--version"]:
+            response = self.client.post(
+                self.url, {"command": "remove_duplicate_prices", "options": options}
+            )
+            self.assertContains(
+                response, "Invalid options: --help and --version are not supported"
+            )
+        self.assertFalse(Success.objects.exists())
+        self.assertFalse(OrmQ.objects.exists())
+
+    def test_long_username(self):
+        from django.contrib.auth import get_user_model
+        from django_q.models import Success
+
+        superuser = get_user_model().objects.create_superuser("a" * 150)
+        self.client.force_login(superuser)
+        self.client.post(self.url, {"command": "update_total_stats"})
+        task = Success.objects.get(group="update_total_stats")
+        self.assertEqual(len(task.name), 100)
