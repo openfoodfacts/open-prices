@@ -30,16 +30,29 @@ jobs:
         name: pr-number
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ secrets.GITHUB_TOKEN }}
+    # the artifact comes from PR code: check the number is an integer,
+    # and that this PR's head is the commit the collect run ran on
+    # (skip if not: faked number, or a newer push that will run again)
     - name: Validate PR number
       id: pr
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       run: |
         PR_NUMBER=$(cat pr-number.txt)
         if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
           echo "Invalid PR number: $PR_NUMBER"
           exit 1
         fi
+        PR_HEAD_SHA=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)
+        if [ "$PR_HEAD_SHA" != "$RUN_HEAD_SHA" ]; then
+          echo "::notice::PR #$PR_NUMBER head ($PR_HEAD_SHA) != run head ($RUN_HEAD_SHA), skipping"
+          exit 0
+        fi
         echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
     - uses: actions/labeler@v7.0.0
+      if: steps.pr.outputs.number != ''
       with:
         repo-token: "${{ secrets.GITHUB_TOKEN }}"
         pr-number: ${{ steps.pr.outputs.number }}
