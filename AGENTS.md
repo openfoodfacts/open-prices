@@ -86,5 +86,6 @@ class PriceViewSet(viewsets.ModelViewSet):
 - **Linting**: `uv run pre-commit run --all-files`
 - **Tests**: `uv run --env-file .env python manage.py test` (or `make django-tests` via Docker)
 - **Migrations**: `make makemigrations` / `make migrate-db`
+- **Scheduled commands**: management commands scheduled with Django Q, defined in `open_prices/common/scheduled_commands.py`, synced with `make sync-scheduled-commands` (run at each deploy)
 - **Run CLI tasks**: `make cli args='<management_command>'` (e.g., `make cli args='run_ml_models'`)
 - **Docker**: `make up` (start all), `make down` (stop all), `make log` (tail logs)

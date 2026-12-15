@@ -25,6 +25,10 @@ uv sync
 # Apply migrations
 uv run --env-file .env python manage.py migrate
 
+# Sync the scheduled commands (Django Q schedules, defined in open_prices/common/scheduled_commands.py)
+# (run it again after changing them)
+uv run --env-file .env python manage.py sync_scheduled_commands
+
 # Run Locally
 uv run --env-file .env python manage.py runserver
 
@@ -52,6 +56,12 @@ The run the migration of the database with
 
 ```sh
 make migrate-db
+```
+
+Then sync the scheduled commands (Django Q schedules, defined in `open_prices/common/scheduled_commands.py`, visible in the admin "Scheduled tasks" page; run it again after changing them) with
+
+```sh
+make sync-scheduled-commands
 ```
 
 Congrats, you can now contribute to the codebase :tada:

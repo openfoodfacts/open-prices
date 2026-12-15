@@ -595,15 +595,13 @@ class UtilsTest(TestCase):
 
 
 class TaskSchedulesTest(TestCase):
-    def test_sync_task_schedules(self):
+    def test_sync_scheduled_commands(self):
         from django_q.models import Schedule
 
-        # common.tasks queries the Schedule table when imported, so it cannot be
-        # imported at module level (the test database does not exist yet then)
-        from open_prices.common.tasks import (
+        from open_prices.common.scheduled_commands import (
             COMMAND_FUNC,
-            get_command_schedules,
-            sync_task_schedules,
+            get_scheduled_commands,
+            sync_scheduled_commands,
         )
 
         Schedule.objects.all().delete()
@@ -646,11 +644,10 @@ class TaskSchedulesTest(TestCase):
             schedule_type=Schedule.CRON,
             cron="0 3 * * *",
         )
-        # schedule not managed by common.tasks
+        # other schedules (e.g. created before the admin was read-only)
         Schedule.objects.create(
             name="other_task", func="other.module.task", schedule_type=Schedule.ONCE
         )
-        # command scheduled in the admin (with Django's call_command)
         Schedule.objects.create(
             name="admin_command",
             func="django.core.management.call_command",
@@ -659,16 +656,16 @@ class TaskSchedulesTest(TestCase):
         )
 
         with self.settings(ENABLE_IMPORT_OPF_DB_TASK=True):
-            command_schedules = get_command_schedules()
-            sync_task_schedules()
+            scheduled_commands = get_scheduled_commands()
+            sync_scheduled_commands()
 
         self.assertFalse(Schedule.objects.filter(name="update_badge_task").exists())
         self.assertFalse(Schedule.objects.filter(name="removed_command").exists())
-        self.assertTrue(Schedule.objects.filter(name="other_task").exists())
-        self.assertTrue(Schedule.objects.filter(name="admin_command").exists())
-        self.assertEqual(Schedule.objects.count(), len(command_schedules) + 2)
-        self.assertIn("import_product_db_opf", command_schedules)
-        for schedule_name, (schedule_cron, command_args) in command_schedules.items():
+        self.assertFalse(Schedule.objects.filter(name="other_task").exists())
+        self.assertFalse(Schedule.objects.filter(name="admin_command").exists())
+        self.assertEqual(Schedule.objects.count(), len(scheduled_commands))
+        self.assertIn("import_product_db_opf", scheduled_commands)
+        for schedule_name, (schedule_cron, command_args) in scheduled_commands.items():
             command_schedule = Schedule.objects.get(name=schedule_name)
             self.assertEqual(command_schedule.func, COMMAND_FUNC)
             self.assertEqual(command_schedule.schedule_type, Schedule.CRON)
@@ -677,7 +674,7 @@ class TaskSchedulesTest(TestCase):
         # running it again does not change anything
         next_runs = dict(Schedule.objects.values_list("name", "next_run"))
         with self.settings(ENABLE_IMPORT_OPF_DB_TASK=True):
-            sync_task_schedules()
+            sync_scheduled_commands()
         self.assertEqual(
             dict(Schedule.objects.values_list("name", "next_run")), next_runs
         )
@@ -687,11 +684,11 @@ class TaskSchedulesTest(TestCase):
         from django.utils import timezone
         from django_q.models import Schedule
 
-        from open_prices.common.tasks import sync_task_schedules
+        from open_prices.common.scheduled_commands import sync_scheduled_commands
 
         Schedule.objects.all().delete()
         with self.settings(ENABLE_IMPORT_OPF_DB_TASK=True):
-            sync_task_schedules()
+            sync_scheduled_commands()
         command_schedule = Schedule.objects.get(name="import_product_db_opf")
         self.assertGreater(command_schedule.next_run, timezone.now())
         self.assertEqual(
@@ -703,7 +700,10 @@ class TaskSchedulesTest(TestCase):
         """The import schedules depend on the ENABLE_IMPORT_*_DB_TASK settings"""
         from django_q.models import Schedule
 
-        from open_prices.common.tasks import get_command_schedules, sync_task_schedules
+        from open_prices.common.scheduled_commands import (
+            get_scheduled_commands,
+            sync_scheduled_commands,
+        )
 
         IMPORT_SCHEDULES = [
             "import_product_db_obf",
@@ -718,9 +718,9 @@ class TaskSchedulesTest(TestCase):
             ENABLE_IMPORT_OPFF_DB_TASK=True,
             ENABLE_IMPORT_OPF_DB_TASK=True,
         ):
-            sync_task_schedules()
+            sync_scheduled_commands()
             self.assertEqual(
-                get_command_schedules()["import_product_db_off_obsolete"][1],
+                get_scheduled_commands()["import_product_db_off_obsolete"][1],
                 ["import_product_db", "--flavor=off", "--obsolete"],
             )
         for schedule_name in IMPORT_SCHEDULES:
@@ -732,7 +732,7 @@ class TaskSchedulesTest(TestCase):
             ENABLE_IMPORT_OPFF_DB_TASK=False,
             ENABLE_IMPORT_OPF_DB_TASK=False,
         ):
-            sync_task_schedules()
+            sync_scheduled_commands()
         self.assertEqual(
             list(
                 Schedule.objects.filter(name__in=IMPORT_SCHEDULES).values_list(
@@ -749,10 +749,10 @@ class TaskSchedulesTest(TestCase):
         from django_q.models import Schedule, Success
         from django_q.scheduler import scheduler
 
-        from open_prices.common.tasks import sync_task_schedules
+        from open_prices.common.scheduled_commands import sync_scheduled_commands
 
         with self.settings(ENABLE_IMPORT_OPF_DB_TASK=True):
-            sync_task_schedules()
+            sync_scheduled_commands()
         Schedule.objects.exclude(name="import_product_db_opf").update(repeats=0)
         Schedule.objects.filter(name="import_product_db_opf").update(
             next_run=timezone.now() - datetime.timedelta(minutes=1)
@@ -770,9 +770,9 @@ class TaskSchedulesTest(TestCase):
         """The django-simple-history command runs with the scheduled options"""
         from django.core.management import call_command
 
-        from open_prices.common.tasks import get_command_schedules
+        from open_prices.common.scheduled_commands import get_scheduled_commands
 
-        _, command_args = get_command_schedules()["clean_duplicate_history"]
+        _, command_args = get_scheduled_commands()["clean_duplicate_history"]
         call_command(*command_args)
 
     def test_command_schedule_stores_the_command_result(self):
@@ -781,9 +781,9 @@ class TaskSchedulesTest(TestCase):
         from django_q.models import Schedule, Success
         from django_q.scheduler import scheduler
 
-        from open_prices.common.tasks import sync_task_schedules
+        from open_prices.common.scheduled_commands import sync_scheduled_commands
 
-        sync_task_schedules()
+        sync_scheduled_commands()
         Schedule.objects.exclude(name="update_total_stats").update(repeats=0)
         Schedule.objects.filter(name="update_total_stats").update(
             next_run=timezone.now() - datetime.timedelta(minutes=1)
@@ -810,6 +810,36 @@ class CountsTest(TestCase):
         # nothing changed
         self.assertEqual(bulk_update_counts(queryset, ["price_count"], batch_size=2), 0)
 
+    def test_sync_scheduled_commands_command(self):
+        from django.core.management import call_command
+        from django_q.models import Schedule
+
+        from open_prices.common.scheduled_commands import (
+            COMMAND_FUNC,
+            get_scheduled_commands,
+        )
+
+        Schedule.objects.all().delete()
+        with patch("builtins.print"):
+            call_command("sync_scheduled_commands")
+        self.assertEqual(
+            set(Schedule.objects.values_list("name", flat=True)),
+            set(get_scheduled_commands().keys()),
+        )
+        self.assertFalse(Schedule.objects.exclude(func=COMMAND_FUNC).exists())
+
+    def test_import_does_not_sync(self):
+        """The schedules are synced at deploy (make sync-scheduled-commands)"""
+        import importlib
+
+        from django_q.models import Schedule
+
+        import open_prices.common.scheduled_commands
+
+        Schedule.objects.all().delete()
+        importlib.reload(open_prices.common.scheduled_commands)
+        self.assertFalse(Schedule.objects.exists())
+
 
 class ScheduleAdminTest(TestCase):
     """The Django Q schedules are read-only in the admin"""
@@ -823,7 +853,7 @@ class ScheduleAdminTest(TestCase):
         )
         self.schedule = Schedule.objects.create(
             name="update_total_stats",
-            func="open_prices.common.commands.run_scheduled_command",
+            func="open_prices.common.scheduled_commands.run_scheduled_command",
             args="('update_total_stats',)",
             schedule_type=Schedule.CRON,
             cron="10 2 * * *",
@@ -870,7 +900,7 @@ class ScheduleAdminTest(TestCase):
 
 class RunScheduledCommandTest(TestCase):
     def test_returns_the_command_output(self):
-        from open_prices.common.commands import run_scheduled_command
+        from open_prices.common.scheduled_commands import run_scheduled_command
 
         with patch(
             "open_prices.moderation.rules.cleanup_products_with_long_barcodes",
@@ -882,7 +912,7 @@ class RunScheduledCommandTest(TestCase):
         self.assertIn("Long barcodes: 1 products & 2 prices deleted", output)
 
     def test_keeps_the_output_when_the_command_fails(self):
-        from open_prices.common.commands import run_scheduled_command
+        from open_prices.common.scheduled_commands import run_scheduled_command
 
         def fail():
             print("long barcodes: started")
@@ -899,7 +929,10 @@ class RunScheduledCommandTest(TestCase):
         )
 
     def test_truncate_output(self):
-        from open_prices.common.commands import OUTPUT_MAX_LENGTH, truncate_output
+        from open_prices.common.scheduled_commands import (
+            OUTPUT_MAX_LENGTH,
+            truncate_output,
+        )
 
         self.assertEqual(truncate_output("short"), "short")
         output = truncate_output("a" * OUTPUT_MAX_LENGTH + "THE END")
@@ -929,6 +962,7 @@ class RunCommandAdminTest(TestCase):
         self.assertIn("update_total_stats", choices)
         self.assertNotIn("run_update_listener", choices)
         self.assertNotIn("import_product_db", choices)
+        self.assertNotIn("sync_scheduled_commands", choices)
         self.assertNotIn("migrate", choices)  # only the project commands
 
     def test_superuser_only(self):
