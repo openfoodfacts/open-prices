@@ -103,7 +103,7 @@ mypy:
 
 docs:
 	@echo "🥫 Generating doc…"
-	${DOCKER_COMPOSE} run --rm --no-deps api ./build_mkdocs.sh
+	${DOCKER_COMPOSE} run --rm --no-deps api ./scripts/build_mkdocs.sh
 
 api-schema-check:
 	@echo "🥫 Checking OpenAPI schema …"
