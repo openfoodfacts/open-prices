@@ -9,7 +9,7 @@
 name: 🏷️ Pull Request Labeler
 on:
   workflow_run:
-    workflows: ["🏷️ Pull Request Labeler (collect)"]
+    workflows: ["Pull Request (collect)"]
     types: [completed]
 
 permissions: {}
