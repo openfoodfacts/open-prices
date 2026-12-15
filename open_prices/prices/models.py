@@ -310,6 +310,10 @@ class Price(models.Model):
         db_table = "prices"
         verbose_name = "Price"
         verbose_name_plural = "Prices"
+        indexes = [
+            # product_code filter (most used filter, e.g. by mobile apps)
+            models.Index(fields=["product_code"], name="prices_product_code_idx"),
+        ]
 
     def normalize_product_code(self):
         """
