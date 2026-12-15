@@ -183,6 +183,10 @@ class Product(models.Model):
         db_table = "products"
         verbose_name = "Product"
         verbose_name_plural = "Products"
+        indexes = [
+            # price_count filter & ordering (most products have no prices)
+            models.Index(fields=["price_count"], name="products_price_count_idx"),
+        ]
 
     def set_default_values(self):
         for field_name in self.ARRAY_FIELDS:
