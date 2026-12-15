@@ -617,17 +617,25 @@ class TaskSchedulesTest(TestCase):
         )
         # task with an outdated cron
         Schedule.objects.create(
-            name="update_price_category_tag_task",
-            func="open_prices.common.tasks.update_price_category_tag_task",
+            name="fix_proof_fields_task",
+            func="open_prices.common.tasks.fix_proof_fields_task",
             schedule_type=Schedule.CRON,
             cron="40 2 * * *",
         )
         # task edited in the admin (wrong func & schedule type)
         Schedule.objects.create(
             name="update_badge_task",
-            func="open_prices.common.tasks.update_user_counts_task",
+            func="open_prices.common.tasks.update_challenge_task",
             schedule_type=Schedule.ONCE,
             cron="5 2 * * *",
+        )
+        # command edited in the admin (wrong cron)
+        Schedule.objects.create(
+            name="update_total_stats",
+            func=COMMAND_FUNC,
+            args="('update_total_stats',)",
+            schedule_type=Schedule.CRON,
+            cron="0 0 * * *",
         )
         # task converted to a command
         Schedule.objects.create(
@@ -783,6 +791,23 @@ class TaskSchedulesTest(TestCase):
         mock_import_product_db.assert_called_once()
         self.assertEqual(mock_import_product_db.call_args.kwargs["flavor"], Flavor.opf)
         self.assertTrue(Success.objects.filter(group="import_product_db_opf").exists())
+
+    def test_command_schedule_stores_the_command_result(self):
+        """The value returned by the command is stored as the task result"""
+        from django.utils import timezone
+        from django_q.models import Schedule, Success
+        from django_q.scheduler import scheduler
+
+        from open_prices.common.tasks import sync_task_schedules
+
+        sync_task_schedules()
+        Schedule.objects.exclude(name="update_total_stats").update(repeats=0)
+        Schedule.objects.filter(name="update_total_stats").update(
+            next_run=timezone.now() - datetime.timedelta(minutes=1)
+        )
+        scheduler()
+        task = Success.objects.get(group="update_total_stats")
+        self.assertTrue(task.result.startswith("Total stats updated: "))
 
 
 class CountsTest(TestCase):

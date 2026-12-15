@@ -253,9 +253,13 @@ class User(models.Model):
         """
         - Update user field counts (except badge_count)
         - Only the users with changed counts are updated
+        Returns the number of users updated (field counts, challenge_count)
         """
-        bulk_update_counts(cls.objects.with_counts(), cls.ANNOTATED_COUNT_FIELDS)
-        cls.bulk_update_challenge_count()
+        updated_count = bulk_update_counts(
+            cls.objects.with_counts(), cls.ANNOTATED_COUNT_FIELDS
+        )
+        challenge_count_updated_count = cls.bulk_update_challenge_count()
+        return updated_count, challenge_count_updated_count
 
     @classmethod
     def bulk_update_challenge_count(cls):
@@ -272,6 +276,7 @@ class User(models.Model):
                 user.challenge_count = challenge_count
                 users_to_update.append(user)
         cls.objects.bulk_update(users_to_update, ["challenge_count"], batch_size=1000)
+        return len(users_to_update)
 
     @classmethod
     def update_badge_count_task(cls):
