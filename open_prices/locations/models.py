@@ -273,6 +273,9 @@ class Location(models.Model):
                 condition=Q(type=location_constants.TYPE_ONLINE),
             ),
         ]
+        indexes = [
+            models.Index(fields=["price_count"], name="locations_price_count_idx"),
+        ]
         verbose_name = "Location"
         verbose_name_plural = "Locations"
 
