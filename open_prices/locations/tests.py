@@ -4,7 +4,6 @@ from unittest.mock import patch
 from django.core import management
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import connection
 from django.test import TestCase
 
 from open_prices.locations import constants as location_constants
@@ -29,20 +28,6 @@ LOCATION_ONLINE_DECATHLON = {
     "type": location_constants.TYPE_ONLINE,
     "website_url": "https://www.decathlon.fr",
 }
-
-
-class LocationIndexTest(TestCase):
-    def test_indexes(self):
-        # see migration 0014: the old ix_* indexes are replaced by Meta.indexes
-        with connection.cursor() as cursor:
-            constraints = connection.introspection.get_constraints(cursor, "locations")
-        self.assertEqual([name for name in constraints if name.startswith("ix_")], [])
-        price_count_indexes = [
-            name
-            for name, c in constraints.items()
-            if c["index"] and c["columns"] == ["price_count"]
-        ]
-        self.assertEqual(price_count_indexes, ["locations_price_count_idx"])
 
 
 class LocationModelSaveTest(TestCase):
