@@ -6,7 +6,7 @@ workflows:
     '.github/workflows/actions-lock.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/auto-assign-pr.yml':
-        - 'toshimaru/auto-author-assign@v3.1.1'
+        - 'actions/download-artifact@v8.0.2'
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.4'
@@ -152,8 +152,3 @@ dependencies:
         commit: 'sha1-15c168cfa0cf8d5234974e0047908173d3ab39a1'
         owner_id: 61683879
         repo_id: 283534087
-    'toshimaru/auto-author-assign@v3.1.1':
-        ref: 'v3.1.1'
-        commit: 'sha1-415448809ea5ba0e171b251632720b009df3d8d6'
-        owner_id: 803398
-        repo_id: 255515795
