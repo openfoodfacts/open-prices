@@ -429,6 +429,15 @@ class ProofUploadApiTest(TestCase):
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 400)
+        # non-file value for file: NOK (400 instead of 500)
+        data = {**self.data, "file": "not-a-file"}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
         # without currency: OK
         data = self.data.copy()
         del data["currency"]
@@ -1381,6 +1390,28 @@ class ProofDraftAnonymizeApiTest(TestCase):
         self.assertIn("detail", response.data)
         self.assertEqual(response.data["detail"], "No Proof matches the given query.")
 
+    def test_anonymize_draft_receipt_without_file_error(self):
+        """Check that draft receipts without image paths return 400 instead of 500."""
+        proof_without_file = ProofFactory(
+            file_path="",
+            image_thumb_path=None,
+            draft=True,
+            owner=self.session.user.user_id,
+            type=proof_constants.TYPE_RECEIPT,
+        )
+        url = reverse(
+            "api:proofs-drafts-anonymize-receipt",
+            args=[proof_without_file.id],
+        )
+        response = self.client.post(
+            url,
+            data={"bounding_boxes": [[0.1, 0.1, 0.2, 0.2]]},
+            headers={"Authorization": f"Bearer {self.session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_anonymize_draft_receipt(self):
         """Check the anonymized version of the receipt is saved on disk."""
@@ -2147,3 +2178,49 @@ class PriceTagDeleteApiTest(TestCase):
             PriceTag.objects.get(id=self.price_tag.id).status,
             proof_constants.PriceTagStatus.deleted,
         )
+
+
+class ProofProcessWithGeminiApiTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.url = reverse("api:proofs-process-with-gemini")
+        cls.user_session = SessionFactory()
+
+    def test_process_with_gemini_invalid_payload(self):
+        # missing required fields
+        response = self.client.post(
+            self.url,
+            data={},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("files", response.data)
+        self.assertIn("mode", response.data)
+
+        # non-image file
+        bad_file = SimpleUploadedFile(
+            "not_an_image.txt", b"not an image", content_type="text/plain"
+        )
+        response = self.client.post(
+            self.url,
+            data={"files": [bad_file], "mode": "price_tag"},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("files", response.data)
+
+    def test_process_with_gemini_parsed_none(self):
+        image_file = create_fake_image(color="black")
+        mock_response = type("GeminiResponse", (), {"parsed": None})()
+        with patch(
+            "open_prices.api.proofs.views.extract_from_price_tag",
+            return_value=mock_response,
+        ) as mock_extract:
+            response = self.client.post(
+                self.url,
+                data={"files": [image_file], "mode": "price_tag"},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {"labels": [None]})
+        self.assertIsInstance(mock_extract.call_args.args[0], np.ndarray)

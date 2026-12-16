@@ -539,8 +539,8 @@ def generate_image_thumbnail_cv2(
     height, width = image.shape[:2]
     if width > max_size or height > max_size:
         scaling_factor = max_size / max(width, height)
-        new_width = int(width * scaling_factor)
-        new_height = int(height * scaling_factor)
+        new_width = max(1, int(width * scaling_factor))
+        new_height = max(1, int(height * scaling_factor))
         image = cv2.resize(
             image, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4
         )
