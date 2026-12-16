@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from freezegun import freeze_time
 from simple_history.utils import bulk_update_with_history
@@ -44,6 +45,21 @@ PRODUCT_8850187002197 = {
     "brands_tags": ["xx:royal-umbrella"],
     "price_count": 10,
 }
+
+
+class PriceForeignKeyIndexTest(TestCase):
+    def test_foreign_keys_have_a_single_index(self):
+        # see migration 0020: the index names must be the ones Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "prices")
+        for column in ["location_id", "product_id", "proof_id"]:
+            with self.subTest(column=column):
+                indexes = [
+                    name
+                    for name, c in constraints.items()
+                    if c["index"] and c["columns"] == [column]
+                ]
+                self.assertEqual(len(indexes), 1, indexes)
 
 
 class PriceQuerySetTest(TestCase):
