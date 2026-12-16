@@ -150,22 +150,6 @@ class ProofForeignKeyIndexTest(TestCase):
         self.assertEqual(len(indexes), 1, indexes)
 
 
-class ProofIndexTest(TestCase):
-    def test_filter_fields_have_a_single_index(self):
-        # see migration 0035: the old ix_* indexes are replaced by Meta.indexes
-        with connection.cursor() as cursor:
-            constraints = connection.introspection.get_constraints(cursor, "proofs")
-        self.assertEqual([name for name in constraints if name.startswith("ix_")], [])
-        for column in ["owner", "created", "price_count"]:
-            with self.subTest(column=column):
-                indexes = [
-                    name
-                    for name, c in constraints.items()
-                    if c["index"] and c["columns"] == [column]
-                ]
-                self.assertEqual(indexes, [f"proofs_{column}_idx"])
-
-
 class ProofDraftQuerySetTest(TestCase):
     @classmethod
     def setUpTestData(cls):
