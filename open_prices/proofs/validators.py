@@ -2,6 +2,29 @@ from open_prices.common import utils
 from open_prices.locations import constants as location_constants
 from open_prices.proofs import constants as proof_constants
 
+PROOF_TYPE_FIELD_RULES: dict[str, tuple[tuple[str, ...], str]] = {
+    "ready_for_price_tag_validation": (
+        (proof_constants.TYPE_PRICE_TAG,),
+        f"Can only be set if type is {proof_constants.TYPE_PRICE_TAG}",
+    ),
+    "receipt_price_count": (
+        (proof_constants.TYPE_RECEIPT,),
+        f"Can only be set if type is {proof_constants.TYPE_RECEIPT}",
+    ),
+    "receipt_price_total": (
+        (proof_constants.TYPE_RECEIPT,),
+        f"Can only be set if type is {proof_constants.TYPE_RECEIPT}",
+    ),
+    "receipt_online_delivery_costs": (
+        (proof_constants.TYPE_RECEIPT,),
+        f"Can only be set if type is {proof_constants.TYPE_RECEIPT}",
+    ),
+    "owner_consumption": (
+        tuple(proof_constants.TYPE_GROUP_CONSUMPTION_LIST),
+        f"Can only be set if type is consumption ({proof_constants.TYPE_GROUP_CONSUMPTION_LIST})",
+    ),
+}
+
 
 def validate_proof_date_rules(instance):
     """
@@ -100,12 +123,15 @@ def validate_proof_location_rules(instance):
 
 def validate_proof_type_price_tag_rules(instance):
     errors = dict()
-    if not instance.type == proof_constants.TYPE_PRICE_TAG:
+    allowed_types, error_message = PROOF_TYPE_FIELD_RULES[
+        "ready_for_price_tag_validation"
+    ]
+    if instance.type not in allowed_types:
         if instance.ready_for_price_tag_validation:
             utils.add_validation_error(
                 errors,
                 "ready_for_price_tag_validation",
-                f"Can only be set if type is {proof_constants.TYPE_PRICE_TAG}",
+                error_message,
             )
     # the price tag validation relies on the price tag extraction (LLM)
     if (
@@ -122,36 +148,34 @@ def validate_proof_type_price_tag_rules(instance):
 
 def validate_proof_type_receipt_rules(instance):
     errors = dict()
-    if not instance.type == proof_constants.TYPE_RECEIPT:
-        if instance.receipt_price_count is not None:
-            utils.add_validation_error(
-                errors,
-                "receipt_price_count",
-                f"Can only be set if type is {proof_constants.TYPE_RECEIPT}",
-            )
-        if instance.receipt_price_total is not None:
-            utils.add_validation_error(
-                errors,
-                "receipt_price_total",
-                f"Can only be set if type is {proof_constants.TYPE_RECEIPT}",
-            )
-        if instance.receipt_online_delivery_costs is not None:
-            utils.add_validation_error(
-                errors,
-                "receipt_online_delivery_costs",
-                f"Can only be set if type is {proof_constants.TYPE_RECEIPT}",
-            )
+    for field_name in (
+        "receipt_price_count",
+        "receipt_price_total",
+        "receipt_online_delivery_costs",
+    ):
+        allowed_types, error_message = PROOF_TYPE_FIELD_RULES[field_name]
+        if instance.type not in allowed_types:
+            if getattr(instance, field_name) is not None:
+                utils.add_validation_error(
+                    errors,
+                    field_name,
+                    error_message,
+                )
     return errors
 
 
 def validate_proof_type_consumption_rules(instance):
     errors = dict()
-    if instance.type not in proof_constants.TYPE_GROUP_CONSUMPTION_LIST:
-        if instance.owner_consumption is not None:
+    allowed_types, error_message = PROOF_TYPE_FIELD_RULES["owner_consumption"]
+    if instance.type not in allowed_types:
+        if instance.owner_consumption is False:
+            # Explicitly passing the default non-consumption value has no effect
+            instance.owner_consumption = None
+        elif instance.owner_consumption is not None:
             utils.add_validation_error(
                 errors,
                 "owner_consumption",
-                f"Can only be set if type is consumption ({proof_constants.TYPE_GROUP_CONSUMPTION_LIST})",
+                error_message,
             )
     return errors
 
