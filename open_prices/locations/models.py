@@ -273,6 +273,12 @@ class Location(models.Model):
                 condition=Q(type=location_constants.TYPE_ONLINE),
             ),
         ]
+        indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - id (primary key)
+            # (the unique constraints above are also indexes)
+            models.Index(fields=["price_count"], name="locations_price_count_idx"),
+        ]
         verbose_name = "Location"
         verbose_name_plural = "Locations"
 
