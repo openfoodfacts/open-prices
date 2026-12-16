@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
 
 from open_prices.badges import constants as badge_constants
@@ -32,6 +33,27 @@ LOCATION_ONLINE_DECATHLON = {
     "website_url": "https://www.decathlon.fr",
     "price_count": 15,
 }
+
+
+class SessionIndexTest(TestCase):
+    def test_token_and_user_indexes(self):
+        # see migration 0018: the names must be the ones Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "sessions")
+        token_unique = [
+            name
+            for name, c in constraints.items()
+            if c["unique"] and c["columns"] == ["token"]
+        ]
+        self.assertEqual(token_unique, ["sessions_token_key"])
+        # user_id: Django's foreign key index (+ its _like index)
+        user_id_indexes = [
+            name
+            for name, c in constraints.items()
+            if c["index"] and c["columns"] == ["user_id"]
+        ]
+        self.assertIn("sessions_user_id_05e26f4a", user_id_indexes)
+        self.assertEqual(len(user_id_indexes), 2, user_id_indexes)
 
 
 class UserQuerySetTest(TestCase):

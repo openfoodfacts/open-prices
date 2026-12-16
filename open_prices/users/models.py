@@ -247,6 +247,11 @@ class User(models.Model):
         db_table = "users"
         verbose_name = "User"
         verbose_name_plural = "Users"
+        indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - user_id (primary key)
+            models.Index(fields=["price_count"], name="users_price_count_idx"),
+        ]
 
     @classmethod
     def update_task(cls):
@@ -347,3 +352,6 @@ class Session(models.Model):
         db_table = "sessions"
         verbose_name = "Session"
         verbose_name_plural = "Sessions"
+        # indexes: the ones Django creates from the fields
+        # - id (primary key), token (unique=True)
+        # - user (foreign key)
