@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.124.1](https://github.com/openfoodfacts/open-prices/compare/v1.124.0...v1.124.1) (2026-12-16)
+
+
+### Technical
+
+* **Auto Author Assign:** replace pull_request_target with the pull_request + workflow_run pattern ([#1743](https://github.com/openfoodfacts/open-prices/issues/1743)) ([a0e32af](https://github.com/openfoodfacts/open-prices/commit/a0e32af34da1f396e1894d795d19ba2058d3ac39))
+* **Challenges:** API: prefetch the locations to avoid one query per challenge ([#1752](https://github.com/openfoodfacts/open-prices/issues/1752)) ([5947622](https://github.com/openfoodfacts/open-prices/commit/5947622f2912e49f376fc2c9fcf84d4e65cf56bc))
+* **Labeler:** replace pull_request_target with the pull_request + workflow_run pattern ([#1742](https://github.com/openfoodfacts/open-prices/issues/1742)) ([8a53fec](https://github.com/openfoodfacts/open-prices/commit/8a53fec0ccb90510d8141ff9760887241e1f13fa))
+* **Locations:** replace the old SQLAlchemy indexes (ix_*) with a Django-declared index ([#1759](https://github.com/openfoodfacts/open-prices/issues/1759)) ([db5e518](https://github.com/openfoodfacts/open-prices/commit/db5e5181d919dd0be1e9d179134117a0f94eb478))
+* **Prices:** add the missing foreign key indexes on prices (location, product, proof) ([#1753](https://github.com/openfoodfacts/open-prices/issues/1753)) ([f028cbe](https://github.com/openfoodfacts/open-prices/commit/f028cbe3b3365da36699c393a384d9e137daa51e))
+* **Prices:** replace the old SQLAlchemy indexes (ix_*) with Django-declared indexes ([#1756](https://github.com/openfoodfacts/open-prices/issues/1756)) ([033a469](https://github.com/openfoodfacts/open-prices/commit/033a469a4429cbac32ef1f03660301d9296477c0))
+* **Products:** drop the old SQLAlchemy indexes (ix_*), with Django's unique constraint on code ([#1758](https://github.com/openfoodfacts/open-prices/issues/1758)) ([fa5f5ec](https://github.com/openfoodfacts/open-prices/commit/fa5f5ec23cb2cddaae12ea24550a7a70b8907165))
+* **Proofs:** add the missing foreign key index on proofs (location) ([#1754](https://github.com/openfoodfacts/open-prices/issues/1754)) ([ccbf012](https://github.com/openfoodfacts/open-prices/commit/ccbf012101b768e255103080c0dd9545493dea80))
+* **Proofs:** replace the old SQLAlchemy indexes (ix_*) with Django-declared indexes ([#1757](https://github.com/openfoodfacts/open-prices/issues/1757)) ([d9395a0](https://github.com/openfoodfacts/open-prices/commit/d9395a0ec3a356ce6aba7a4402a32517922cc964))
+* remove filename.webp and move build_mkdocs.sh to scripts/ ([#1749](https://github.com/openfoodfacts/open-prices/issues/1749)) ([6a501a9](https://github.com/openfoodfacts/open-prices/commit/6a501a923620fba48f98410133af5fa39c019aab))
+* **Users:** replace the old SQLAlchemy indexes (ix_*) on users & sessions with Django's indexes & unique constraint ([#1760](https://github.com/openfoodfacts/open-prices/issues/1760)) ([ffc9d3d](https://github.com/openfoodfacts/open-prices/commit/ffc9d3df0e6d5861e61802bc35a8c7814091a014))
+
 ## [1.124.0](https://github.com/openfoodfacts/open-prices/compare/v1.123.1...v1.124.0) (2026-12-15)
 
 
