@@ -5,6 +5,7 @@ from freezegun import freeze_time
 from open_prices.challenges import constants as challenge_constants
 from open_prices.challenges.factories import ChallengeFactory
 from open_prices.challenges.models import Challenge
+from open_prices.locations.factories import LocationFactory
 
 
 class ChallengeListApiTest(TestCase):
@@ -22,6 +23,20 @@ class ChallengeListApiTest(TestCase):
         # extra fields: status, tag
         self.assertIn("status", response.data["items"][0])
         self.assertIn("tag", response.data["items"][0])
+
+    def test_challenge_list_query_count(self):
+        location_1 = LocationFactory()
+        location_2 = LocationFactory()
+        ChallengeFactory(locations=[location_1, location_2])
+        ChallengeFactory(locations=[location_1])
+        # count + challenges + locations (prefetched): no query per challenge
+        with self.assertNumQueries(3):
+            response = self.client.get(self.url)
+        self.assertEqual(response.data["total"], 4)
+        self.assertEqual(
+            sorted(len(challenge["locations"]) for challenge in response.data["items"]),
+            [0, 0, 1, 2],
+        )
 
 
 class ChallengeListPaginationApiTest(TestCase):
