@@ -66,6 +66,7 @@ from open_prices.proofs.models import (
 )
 from open_prices.proofs.utils import (
     compute_file_md5,
+    generate_image_thumbnail_cv2,
     save_anonymized_receipt,
     store_file,
 )
@@ -275,7 +276,10 @@ class ProofViewSet(
             try:
                 with PIL.Image.open(file) as img:
                     img.load()
-                    sample_files.append(np.array(img.convert("RGB"))[:, :, ::-1])
+                    bgr_image = np.array(img.convert("RGB"))[:, :, ::-1]
+                    sample_files.append(
+                        generate_image_thumbnail_cv2(bgr_image, max_size=1024)
+                    )
             except (OSError, PIL.Image.DecompressionBombError):
                 return Response(
                     {

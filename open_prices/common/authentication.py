@@ -59,9 +59,7 @@ def decode_keycloak_token(access_token: str) -> dict | None:
     keycloak_oidc_config_cache_key = "keycloak_oidc_config"
     oidc_config = cache.get(keycloak_oidc_config_cache_key)
     if oidc_config is None:
-        oidc_config = requests.get(
-            settings.KEYCLOAK_OIDC_CONFIG_URL, timeout=10
-        ).json()
+        oidc_config = requests.get(settings.KEYCLOAK_OIDC_CONFIG_URL, timeout=10).json()
         cache.set(keycloak_oidc_config_cache_key, oidc_config, timeout=cache_timeout)
 
     signing_algos = oidc_config.get("id_token_signing_alg_values_supported")
