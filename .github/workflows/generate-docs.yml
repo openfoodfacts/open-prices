@@ -10,7 +10,7 @@
         - "docs/**"
         - "CONTRIBUTING.md"
         - "INSTALL.md"
-        - "build_mkdocs.sh"
+        - "scripts/build_mkdocs.sh"
         - ".github/workflows/generate-docs.yml"
         - "mkdocs.yml"
       push:
@@ -45,7 +45,7 @@
             run: uv sync --group dev --frozen
 
           - name: Generate documentation
-            run: bash ./build_mkdocs.sh
+            run: bash ./scripts/build_mkdocs.sh
 
           # Deploy docs to gh_pages if we are pushing to main
           # Example from https://github.com/marketplace/actions/deploy-to-github-pages

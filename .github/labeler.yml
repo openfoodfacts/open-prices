@@ -5,7 +5,7 @@
   - any-glob-to-any-file:
     - 'docs/**'
     - 'mkdocs.yml'
-    - 'build_mkdocs.sh'
+    - 'scripts/build_mkdocs.sh'
 
 Proofs:
 - changed-files:
