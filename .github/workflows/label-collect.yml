@@ -1,0 +1,31 @@
+# Step 1/2 of the Pull Request Labeler (see label.yml)
+# Runs on pull_request (read-only token, no secrets, also for forks):
+# only saves the PR number as an artifact, for label.yml to pick up.
+# https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
+
+name: 🏷️ Pull Request Labeler (collect)
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  collect:
+    name: Save PR number
+    runs-on: ubuntu-slim
+
+    steps:
+    - name: Save PR number
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: echo "$PR_NUMBER" > pr-number.txt
+    - uses: actions/upload-artifact@v7.0.2
+      with:
+        name: pr-number
+        path: pr-number.txt
+        retention-days: 1
