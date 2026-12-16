@@ -5,6 +5,7 @@ from unittest.mock import call, patch
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from openfoodfacts import APIVersion, Flavor
@@ -81,6 +82,19 @@ LOCATION_ONLINE_DECATHLON = {
     "website_url": "https://www.decathlon.fr",
     "price_count": 15,
 }
+
+
+class ProductIndexTest(TestCase):
+    def test_code_has_a_single_unique_constraint(self):
+        # see migration 0012: the name must be the one Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "products")
+        code_unique = [
+            name
+            for name, c in constraints.items()
+            if c["unique"] and c["columns"] == ["code"]
+        ]
+        self.assertEqual(code_unique, ["products_code_key"])
 
 
 class ProductModelSaveTest(TransactionTestCase):
