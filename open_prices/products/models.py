@@ -184,6 +184,8 @@ class Product(models.Model):
         verbose_name = "Product"
         verbose_name_plural = "Products"
         indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - id (primary key), code (unique=True)
             # price_count filter & ordering (most products have no prices)
             models.Index(fields=["price_count"], name="products_price_count_idx"),
         ]
