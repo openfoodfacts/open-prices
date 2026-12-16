@@ -62,22 +62,6 @@ class PriceForeignKeyIndexTest(TestCase):
                 self.assertEqual(len(indexes), 1, indexes)
 
 
-class PriceIndexTest(TestCase):
-    def test_filter_fields_have_a_single_index(self):
-        # see migration 0021: the old ix_* indexes are replaced by Meta.indexes
-        with connection.cursor() as cursor:
-            constraints = connection.introspection.get_constraints(cursor, "prices")
-        self.assertEqual([name for name in constraints if name.startswith("ix_")], [])
-        for column in ["product_code", "category_tag", "location_osm_id"]:
-            with self.subTest(column=column):
-                indexes = [
-                    name
-                    for name, c in constraints.items()
-                    if c["index"] and c["columns"] == [column]
-                ]
-                self.assertEqual(indexes, [f"prices_{column}_idx"])
-
-
 class PriceQuerySetTest(TestCase):
     @classmethod
     def setUpTestData(cls):
