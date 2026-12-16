@@ -311,6 +311,9 @@ class Price(models.Model):
         verbose_name = "Price"
         verbose_name_plural = "Prices"
         indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - id (primary key), owner (db_index=True)
+            # - product, location, proof, duplicate_of (foreign keys)
             # product_code filter (most used filter, e.g. by mobile apps)
             models.Index(fields=["product_code"], name="prices_product_code_idx"),
             models.Index(fields=["category_tag"], name="prices_category_tag_idx"),
