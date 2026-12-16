@@ -2937,6 +2937,15 @@ class GenerateImageThumbnailCv2Test(TestCase):
         self.assertEqual(result.shape[0], 133)
         self.assertEqual(result.shape[1], 200)
 
+    def test_extremely_narrow_or_short_image_clamps_dimensions_to_one(self):
+        wide_short_image = np.ones((1, 400, 3), dtype=np.uint8) * 255
+        result_wide = generate_image_thumbnail_cv2(wide_short_image, max_size=100)
+        self.assertEqual(result_wide.shape[:2], (1, 100))
+
+        tall_narrow_image = np.ones((400, 1, 3), dtype=np.uint8) * 255
+        result_tall = generate_image_thumbnail_cv2(tall_narrow_image, max_size=100)
+        self.assertEqual(result_tall.shape[:2], (100, 1))
+
 
 class TestSaveAnonymizedReceipt(unittest.TestCase):
     def test_save_anonymized_receipt(self):
