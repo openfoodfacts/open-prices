@@ -265,6 +265,11 @@ class Proof(models.Model):
         db_table = "proofs"
         verbose_name = "Proof"
         verbose_name_plural = "Proofs"
+        indexes = [
+            models.Index(fields=["owner"], name="proofs_owner_idx"),
+            models.Index(fields=["created"], name="proofs_created_idx"),
+            models.Index(fields=["price_count"], name="proofs_price_count_idx"),
+        ]
 
     def clean(self, *args, **kwargs):
         # store all ValidationError in a dict
