@@ -17,6 +17,7 @@ from django.conf import settings
 from django.core import management
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import InMemoryUploadedFile
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from freezegun import freeze_time
@@ -134,6 +135,19 @@ LOCATION_OSM_NODE_6509705997 = {
     "osm_type": location_constants.OSM_TYPE_NODE,
     "osm_name": "Carrefour",
 }
+
+
+class ProofForeignKeyIndexTest(TestCase):
+    def test_location_foreign_key_has_a_single_index(self):
+        # see migration 0034: the index name must be the one Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "proofs")
+        indexes = [
+            name
+            for name, c in constraints.items()
+            if c["index"] and c["columns"] == ["location_id"]
+        ]
+        self.assertEqual(len(indexes), 1, indexes)
 
 
 class ProofDraftQuerySetTest(TestCase):
