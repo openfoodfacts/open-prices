@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
 
 from open_prices.badges import constants as badge_constants
@@ -32,6 +33,39 @@ LOCATION_ONLINE_DECATHLON = {
     "website_url": "https://www.decathlon.fr",
     "price_count": 15,
 }
+
+
+class UserSessionIndexTest(TestCase):
+    def get_constraints(self, table):
+        with connection.cursor() as cursor:
+            return connection.introspection.get_constraints(cursor, table)
+
+    def get_names(self, constraints, column, key):
+        return [
+            name
+            for name, c in constraints.items()
+            if c[key] and c["columns"] == [column]
+        ]
+
+    def test_user_indexes(self):
+        # see migration 0018: the old ix_* indexes are replaced by Meta.indexes
+        constraints = self.get_constraints("users")
+        self.assertEqual([name for name in constraints if name.startswith("ix_")], [])
+        self.assertEqual(
+            self.get_names(constraints, "price_count", "index"),
+            ["users_price_count_idx"],
+        )
+
+    def test_session_indexes(self):
+        # see migration 0018: the names must be the ones Django generates
+        constraints = self.get_constraints("sessions")
+        self.assertEqual([name for name in constraints if name.startswith("ix_")], [])
+        self.assertEqual(
+            self.get_names(constraints, "token", "unique"), ["sessions_token_key"]
+        )
+        self.assertIn(
+            "sessions_user_id_05e26f4a", self.get_names(constraints, "user_id", "index")
+        )
 
 
 class UserQuerySetTest(TestCase):

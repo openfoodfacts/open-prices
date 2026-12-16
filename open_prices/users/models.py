@@ -247,6 +247,9 @@ class User(models.Model):
         db_table = "users"
         verbose_name = "User"
         verbose_name_plural = "Users"
+        indexes = [
+            models.Index(fields=["price_count"], name="users_price_count_idx"),
+        ]
 
     @classmethod
     def update_task(cls):
