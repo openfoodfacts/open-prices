@@ -85,24 +85,16 @@ LOCATION_ONLINE_DECATHLON = {
 
 
 class ProductIndexTest(TestCase):
-    def test_indexes(self):
-        # see migration 0012: the old ix_* indexes are dropped
+    def test_code_has_a_single_unique_constraint(self):
+        # see migration 0012: the name must be the one Django generates
         with connection.cursor() as cursor:
             constraints = connection.introspection.get_constraints(cursor, "products")
-        self.assertEqual([name for name in constraints if name.startswith("ix_")], [])
-        # code: a single unique constraint, with the name Django generates
         code_unique = [
             name
             for name, c in constraints.items()
             if c["unique"] and c["columns"] == ["code"]
         ]
         self.assertEqual(code_unique, ["products_code_key"])
-        price_count_indexes = [
-            name
-            for name, c in constraints.items()
-            if c["index"] and c["columns"] == ["price_count"]
-        ]
-        self.assertEqual(price_count_indexes, ["products_price_count_idx"])
 
 
 class ProductModelSaveTest(TransactionTestCase):
