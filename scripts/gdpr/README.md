@@ -25,7 +25,7 @@ https://prices.openfoodfacts.org/api/docs#/auth/auth_create
 ### Step 2: upload a proof
 
 In Postman, send a `POST` request to `/api/v1/proofs/upload` on the same Open Prices server you used in Step 1.
-Under **Authorization**, select **Bearer Token** and paste the `access_token` from Step 1. If you send neither a token nor a session cookie, the upload is anonymous.
+In Postman, clear any saved session cookie for the Open Prices domain before using your token. Under **Authorization**, select **Bearer Token** and paste the `access_token` from Step 1. If you send neither a token nor a session cookie, the upload is anonymous.
 
 Under **Body** → **form-data**, add these two fields. The keys are case-sensitive: **File** is the field type, not the key.
 
@@ -34,7 +34,7 @@ Under **Body** → **form-data**, add these two fields. The keys are case-sensit
 | `file` | File | Select your proof file with personal details removed. |
 | `type` | Text | `GDPR_REQUEST` |
 
-Check that the response's `owner` is your user ID. Use the returned `id` as `PROOF_ID` in Step 4 on the same server.
+Check that the response's `owner` matches your user ID. If it does not, don't use the returned `id`. Clear the session cookie, upload the proof again with your token, and check `owner` again. Once it matches, use the new `id` as `PROOF_ID` in Step 4 on the same server.
 
 ### Step 3: get your file ready
 
