@@ -1,3 +1,6 @@
+from datetime import timedelta
+
+from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from rest_framework import filters, mixins, status, viewsets
@@ -93,7 +96,8 @@ class PriceViewSet(
     @action(detail=False, methods=["GET"])
     def stats(self, request: Request) -> Response:
         qs = self.filter_queryset(self.get_queryset())
-        return Response(qs.calculate_stats(), status=200)
+        since = timezone.now().date() - timedelta(days=30)
+        return Response(qs.calculate_stats_with_period(since), status=200)
 
     @extend_schema(responses=PriceHistorySerializer(many=True))
     @action(detail=True, methods=["GET"])
