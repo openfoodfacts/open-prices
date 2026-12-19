@@ -21,6 +21,13 @@ We have two environments:
   - when switching from pre-production to production, the account stays the same, but you will need to generate a new token
 - Authentication method: Bearer token in the `Authorization` header
 
+### Rate limits
+
+- Requests are rate limited per IP address: 2 requests per second on average (120 per minute), with bursts of up to 120 requests
+- Over the limit, the API returns `429 Too Many Requests`: wait and retry (e.g. with an exponential backoff)
+- Please set a `User-Agent` with your app name and a contact (e.g. `MyApp/1.0 (contact@example.com)`), so we can reach you if needed
+- To get a lot of data, use the [daily exports](data.md) instead of paging through the API
+
 ## License
 
 Make sure you comply with the OdBL licence, mentioning the source of your data, and ensuring to avoid combining non free data you can't release legally as open data. Another requirement is contributing back any product you add using this SDK.
