@@ -238,17 +238,6 @@ REST_FRAMEWORK = {
     "COERCE_DECIMAL_TO_STRING": False,  # return floats instead
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": [],
-    # Rate limit anonymous requests per IP: in practice the public read endpoints
-    # (they don't authenticate GET requests) and the login. Authenticated requests
-    # (writes, moderation, drafts, session) are not rate limited.
-    # The counters are stored in each gunicorn worker's local memory cache,
-    # so the total rate per IP is up to ~4x this rate (4 workers in prod).
-    "DEFAULT_THROTTLE_CLASSES": (
-        [] if TESTING else ["rest_framework.throttling.AnonRateThrottle"]
-    ),
-    "DEFAULT_THROTTLE_RATES": {"anon": "15/min"},
-    # scaleway-proxy + app nginx: get the client IP from X-Forwarded-For
-    "NUM_PROXIES": 2,
 }
 
 SPECTACULAR_SETTINGS = {
