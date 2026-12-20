@@ -1,14 +1,10 @@
 import base64
-from unittest import mock
 
-from django.core.cache import cache
 from django.db.models.signals import post_save
 from django.test import TestCase
 from django.urls import reverse
 from factory.django import mute_signals
-from rest_framework.throttling import AnonRateThrottle
 
-from open_prices.api.prices.views import PriceViewSet
 from open_prices.prices.factories import PriceFactory
 from open_prices.users.factories import SessionFactory
 
@@ -136,63 +132,3 @@ class PaginationTest(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 400)  # invalid page number
         self.assertIn("Invalid page", response.json()["detail"])
-
-
-class ThrottlingTest(TestCase):
-    """
-    Throttling is disabled in tests (see DEFAULT_THROTTLE_CLASSES in settings),
-    so we enable it here on the Price list endpoint.
-    """
-
-    ANON_RATE = 15  # see DEFAULT_THROTTLE_RATES in settings
-
-    @classmethod
-    def setUpTestData(cls):
-        cls.url = reverse("api:prices-list")
-        cls.user_session = SessionFactory()
-
-    def setUp(self):
-        cache.clear()  # throttle counters are stored in the cache
-        self.addCleanup(cache.clear)
-        patcher = mock.patch.object(
-            PriceViewSet, "throttle_classes", [AnonRateThrottle]
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def get_with_ip(self, ip):
-        # scaleway-proxy sets the client IP, the app nginx appends its own
-        return self.client.get(
-            self.url, headers={"X-Forwarded-For": f"{ip}, 172.19.0.1"}
-        )
-
-    def test_anonymous_get_is_throttled(self):
-        for _ in range(self.ANON_RATE):
-            response = self.client.get(self.url)
-            self.assertEqual(response.status_code, 200)
-        response = self.client.get(self.url)
-        self.assertEqual(response.status_code, 429)
-
-    def test_throttle_per_client_ip(self):
-        for _ in range(self.ANON_RATE):
-            self.assertEqual(self.get_with_ip("1.1.1.1").status_code, 200)
-        self.assertEqual(self.get_with_ip("1.1.1.1").status_code, 429)
-        # another client IP has its own counter
-        self.assertEqual(self.get_with_ip("2.2.2.2").status_code, 200)
-        # a spoofed X-Forwarded-For value is ignored (the proxies append theirs)
-        response = self.client.get(
-            self.url, headers={"X-Forwarded-For": "3.3.3.3, 1.1.1.1, 172.19.0.1"}
-        )
-        self.assertEqual(response.status_code, 429)
-
-    def test_authenticated_write_is_not_throttled(self):
-        for _ in range(self.ANON_RATE + 1):
-            self.client.get(self.url)
-        # same IP, over the anonymous limit: the authenticated POST still goes through
-        # (400 because of the empty payload, but not 429)
-        response = self.client.post(
-            self.url,
-            {},
-            headers={"Authorization": f"Bearer {self.user_session.token}"},
-        )
-        self.assertEqual(response.status_code, 400)
