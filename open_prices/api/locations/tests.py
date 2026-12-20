@@ -1,3 +1,4 @@
+import datetime
 from decimal import Decimal
 
 from django.test import TestCase
@@ -229,6 +230,24 @@ class LocationListFilterApiTest(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.data["total"], 3)
         self.assertEqual(response.data["items"][0]["price_count"], 15)
+
+    def test_location_list_filter_by_created(self):
+        Location.objects.filter(id=self.location_osm_1.id).update(
+            created=datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+        )
+        for created in ["2025-01-01", "2025-01-01T00:00:00Z"]:
+            with self.subTest(created=created):
+                # created__gte
+                url = self.url + f"?created__gte={created}"
+                response = self.client.get(url)
+                self.assertEqual(response.data["total"], 3)
+                # created__lte
+                url = self.url + f"?created__lte={created}"
+                response = self.client.get(url)
+                self.assertEqual(response.data["total"], 1)
+                self.assertEqual(
+                    response.data["items"][0]["id"], self.location_osm_1.id
+                )
 
     def test_location_list_filter_by_tags(self):
         url = self.url + "?tags__contains=price-tag-barcode-internal"
