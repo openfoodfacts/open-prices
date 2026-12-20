@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.125.0](https://github.com/openfoodfacts/open-prices/compare/v1.124.1...v1.125.0) (2026-12-20)
+
+
+### Features
+
+* **API:** remove the DRF throttling, rate limiting is done on scaleway-proxy ([#1765](https://github.com/openfoodfacts/open-prices/issues/1765)) ([e4a1378](https://github.com/openfoodfacts/open-prices/commit/e4a1378199191589e2d0243a8f0886a7d6e77f1e))
+* **Locations:** add created__gte & created__lte filters ([#1768](https://github.com/openfoodfacts/open-prices/issues/1768)) ([56b2ad2](https://github.com/openfoodfacts/open-prices/commit/56b2ad20e4bcfb48362a3cfe5075308d61a77ac4))
+* **Users:** add created__gte & created__lte filters ([#1769](https://github.com/openfoodfacts/open-prices/issues/1769)) ([b359a1c](https://github.com/openfoodfacts/open-prices/commit/b359a1c5347c404cd00faf4fbd283beddba4fe15))
+
+
+### Technical
+
+* **deps:** group GitHub Actions dependabot PRs ([#1764](https://github.com/openfoodfacts/open-prices/issues/1764)) ([ed0673c](https://github.com/openfoodfacts/open-prices/commit/ed0673c8820ff06f2d23c582be2f8407fb1ba15b))
+* **Prices, Locations, Users:** add an index on created ([#1767](https://github.com/openfoodfacts/open-prices/issues/1767)) ([3117813](https://github.com/openfoodfacts/open-prices/commit/3117813ec1720ab5342bfdfe8bc91bc423e976bc))
+* remove empty www/robots.txt, now served by the frontend ([#1750](https://github.com/openfoodfacts/open-prices/issues/1750)) ([d40d50b](https://github.com/openfoodfacts/open-prices/commit/d40d50b974f89f8a114006bc13ec158054804040))
+
 ## [1.124.1](https://github.com/openfoodfacts/open-prices/compare/v1.124.0...v1.124.1) (2026-12-16)
 
 
