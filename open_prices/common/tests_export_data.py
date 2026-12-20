@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from django.core.cache import cache
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from open_prices.common.export_data import export_public_data
@@ -12,10 +13,11 @@ from open_prices.locations.factories import LocationFactory
 from open_prices.locations.models import Location
 from open_prices.prices.factories import PriceFactory
 from open_prices.prices.models import Price
+from open_prices.products.factories import ProductFactory
 from open_prices.proofs.factories import ProofFactory
 from open_prices.proofs.models import Proof
 
-EXPORT_NAMES = ("locations", "proofs", "prices")
+EXPORT_NAMES = ("locations", "proofs", "prices", "products")
 
 
 def read_jsonl_gz(path: Path) -> list[dict]:
@@ -36,6 +38,7 @@ class ExportPublicDataTest(TestCase):
             location_osm_id=cls.location.osm_id,
             location_osm_type=cls.location.osm_type,
         )
+        cls.product_without_price = ProductFactory()
 
     def setUp(self):
         cache.clear()
@@ -49,12 +52,23 @@ class ExportPublicDataTest(TestCase):
         self.data_dir = self.base_dir / "data"
 
     def test_export_writes_one_gzip_jsonl_file_per_table(self):
-        export_public_data()
+        row_counts = export_public_data()
+
+        self.assertEqual(
+            row_counts,
+            {
+                "prices": len(self.prices),
+                "proofs": 1,
+                "locations": 1,
+                "products": len({price.product_id for price in self.prices}),
+            },
+        )
 
         for name, expected_ids in (
             ("locations", {self.location.pk}),
             ("proofs", {self.proof.pk}),
             ("prices", {price.pk for price in self.prices}),
+            ("products", {price.product_id for price in self.prices}),
         ):
             rows = read_jsonl_gz(self.data_dir / f"{name}.jsonl.gz")
             self.assertEqual({row["id"] for row in rows}, expected_ids)
@@ -67,12 +81,9 @@ class ExportPublicDataTest(TestCase):
         rows = read_jsonl_gz(self.data_dir / "prices.jsonl.gz")
         self.assertEqual([row["id"] for row in rows], [self.prices[1].pk])
 
-    def test_dump_db_task_exports_the_public_data(self):
-        # common.tasks queries the Schedule table when imported, so it cannot be
-        # imported at module level (the test database does not exist yet then)
-        from open_prices.common.tasks import dump_db_task
-
-        dump_db_task()
+    def test_export_public_data_command(self):
+        result = call_command("export_public_data")
+        self.assertTrue(result.startswith("Exported: "))
 
         for name in EXPORT_NAMES:
             self.assertTrue((self.data_dir / f"{name}.jsonl.gz").is_file())

@@ -41,33 +41,50 @@ class Command(BaseCommand):
             default=False,
         )
 
-    def handle(self, *args, **options) -> None:  # type: ignore
-        apply = options["apply"]
+    def log(self, message: str, verbosity: int = 1) -> None:
+        """
+        - verbosity 1 (default): steps & counts
+        - verbosity 2: each duplicate group
+        """
+        if self.verbosity >= verbosity:
+            self.stdout.write(message)
 
-        self.stdout.write(
+    def handle(self, *args, **options) -> str:  # type: ignore
+        apply = options["apply"]
+        self.verbosity = options["verbosity"]
+
+        self.log(
             "=== Running script to remove duplicate prices associated with PRICE_TAG proofs..."
         )
         if not apply:
-            self.stdout.write("Running in dry run mode. Use --apply to apply changes.")
+            self.log("Running in dry run mode. Use --apply to apply changes.")
 
         # For the moment, only run it for PRODUCT prices, as there are valid
         # cases where a proof has several prices for the same
         # category_tag (ex: several types of apple, and we don't have all
         # varieties in Open Food Facts taxonomy).
-        self.remove_duplicates(price_type=price_constants.TYPE_PRODUCT, apply=apply)
+        deleted, price_tag_updated = self.remove_duplicates(
+            price_type=price_constants.TYPE_PRODUCT, apply=apply
+        )
+        # returned: printed, and stored as the task result when run by Django Q
+        if apply:
+            return f"Deleted {deleted} duplicate prices, updated {price_tag_updated} price tags"
+        return f"(dry run) Would delete {deleted} duplicate prices, would update {price_tag_updated} price tags"
 
-    def remove_duplicates(self, price_type: str, apply: bool = False) -> None:
+    def remove_duplicates(
+        self, price_type: str, apply: bool = False
+    ) -> tuple[int, int]:
         if price_type not in (
             price_constants.TYPE_PRODUCT,
             price_constants.TYPE_CATEGORY,
         ):
-            self.stdout.write(
+            self.log(
                 f"Price type {price_type} is not supported. Supported types are: {price_constants.TYPE_LIST}"
             )
-            return
+            return 0, 0
 
-        self.stdout.write(f"Removing duplicates for price type: {price_type}")
-        self.stdout.write(
+        self.log(f"Removing duplicates for price type: {price_type}")
+        self.log(
             f"Number of prices (with proof of type PRICE_TAG) before cleanup: {Price.objects.filter(proof__type=proof_constants.TYPE_PRICE_TAG).count()}"
         )
 
@@ -126,8 +143,9 @@ class Command(BaseCommand):
         ):
             price_list = list(price_group)
             proof_id, value = key
-            self.stdout.write(
-                f"Found {len(price_list)} duplicate prices for proof {proof_id} with value {value}"
+            self.log(
+                f"Found {len(price_list)} duplicate prices for proof {proof_id} with value {value}",
+                verbosity=2,
             )
             if len(price_list) > 1:
                 # We always keep the first uploaded price (price with the
@@ -169,8 +187,9 @@ class Command(BaseCommand):
                         for price_tag in price_tags
                         if price_tag.price_id == price_linked_to_price_tag.id
                     ][0]
-                    self.stdout.write(
-                        f"Updating price tag {price_tag.id} to point to the first price {first_price.id} (previously {price_tag.price_id})"
+                    self.log(
+                        f"Updating price tag {price_tag.id} to point to the first price {first_price.id} (previously {price_tag.price_id})",
+                        verbosity=2,
                     )
 
                     if apply:
@@ -181,23 +200,22 @@ class Command(BaseCommand):
                     price_tag_updated += 1
 
                 if to_remove:
-                    self.stdout.write(
-                        f"Removing {len(to_remove)} duplicate prices for proof {proof_id} with value {value}"
+                    self.log(
+                        f"Removing {len(to_remove)} duplicate prices for proof {proof_id} with value {value}",
+                        verbosity=2,
                     )
                     deleted += len(to_remove)
                     for price in to_remove:
-                        self.stdout.write(
-                            f"Removing price {price.id} for proof {proof_id} with product value {value}"
+                        self.log(
+                            f"Removing price {price.id} for proof {proof_id} with product value {value}",
+                            verbosity=2,
                         )
                     if apply:
                         Price.objects.filter(
                             id__in=[price.id for price in to_remove]
                         ).delete()
 
-        self.stdout.write(f"Deleted {deleted} duplicate prices.")
-        self.stdout.write(
-            f"Updated {price_tag_updated} price tags to point to the first price."
-        )
-        self.stdout.write(
+        self.log(
             f"Number of prices (with proof of type PRICE_TAG) after cleanup: {Price.objects.filter(proof__type=proof_constants.TYPE_PRICE_TAG).count()}"
         )
+        return deleted, price_tag_updated

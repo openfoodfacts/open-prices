@@ -15,8 +15,16 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 30
-  - package-ecosystem: pip
-    directory: "/app"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+  - package-ecosystem: uv
+    directory: "/"
     schedule:
       interval: daily
     open-pull-requests-limit: 30
+    ignore:
+      # wait for the next LTS (Django 6.2) to upgrade, see #1652
+      - dependency-name: "django"
+        versions: [">=6.0, <6.2"]

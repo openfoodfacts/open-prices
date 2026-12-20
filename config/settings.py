@@ -54,6 +54,7 @@ DJANGO_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",  # required for ArrayField (Django 6+)
 ]
 
 THIRD_PARTY_APPS = [
@@ -187,6 +188,15 @@ STATIC_URL = "/static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 
+# Forms
+# https://docs.djangoproject.com/en/5.2/ref/settings/#forms-urlfield-assume-https
+# ------------------------------------------------------------------------------
+
+# Transitional setting: opt into Django 6.0's default (https) for URLField inputs without a scheme  # noqa
+# TODO: remove when upgrading to Django 6 (the setting is deprecated, see #1652)
+FORMS_URLFIELD_ASSUME_HTTPS = True
+
+
 # Security
 # ------------------------------------------------------------------------------
 
@@ -198,6 +208,10 @@ CORS_ALLOW_HEADERS = (
     *default_headers,
     "x-user-agent",
 )
+# Max request body size, excluding file uploads (JSON & form data).
+# Raised from Django's 2.5 MB default for the base64 images of /products/.../off-upload-image
+# https://docs.djangoproject.com/en/5.2/ref/settings/#data-upload-max-memory-size
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 # Pillow
@@ -224,6 +238,17 @@ REST_FRAMEWORK = {
     "COERCE_DECIMAL_TO_STRING": False,  # return floats instead
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": [],
+    # Rate limit anonymous requests per IP: in practice the public read endpoints
+    # (they don't authenticate GET requests) and the login. Authenticated requests
+    # (writes, moderation, drafts, session) are not rate limited.
+    # The counters are stored in each gunicorn worker's local memory cache,
+    # so the total rate per IP is up to ~4x this rate (4 workers in prod).
+    "DEFAULT_THROTTLE_CLASSES": (
+        [] if TESTING else ["rest_framework.throttling.AnonRateThrottle"]
+    ),
+    "DEFAULT_THROTTLE_RATES": {"anon": "15/min"},
+    # scaleway-proxy + app nginx: get the client IP from X-Forwarded-For
+    "NUM_PROXIES": 2,
 }
 
 SPECTACULAR_SETTINGS = {
@@ -312,7 +337,7 @@ SHELL_PLUS_POST_IMPORTS = [
     "import openfoodfacts",
     "from open_prices.common import openfoodfacts as common_openfoodfacts",
     "from open_prices.common import openstreetmap as common_openstreetmap",
-    "from open_prices.common import tasks as common_tasks",
+    "from open_prices.common import scheduled_commands as common_scheduled_commands",
 ]
 
 
@@ -330,12 +355,6 @@ GOOGLE_CLOUD_VISION_API_KEY = os.getenv("GOOGLE_CLOUD_VISION_API_KEY")
 GOOGLE_CREDENTIALS = os.getenv("GOOGLE_CREDENTIALS")
 # The project to use on Google Cloud
 GOOGLE_PROJECT = os.getenv("GOOGLE_PROJECT", "robotoff")
-
-# If True, requests to the Vertex AI (or Gemini) API will be made
-# asynchronously using asyncio.
-PRICE_TAG_EXTRACTION_ASYNC_REQUESTS = (
-    os.getenv("PRICE_TAG_EXTRACTION_ASYNC_REQUESTS") == "True"
-)
 
 # Triton Inference Server (ML)
 # ------------------------------------------------------------------------------

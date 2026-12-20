@@ -1,9 +1,11 @@
 import datetime
 import json
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from freezegun import freeze_time
 from simple_history.utils import bulk_update_with_history
@@ -13,6 +15,7 @@ from open_prices.common import constants
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
 from open_prices.locations.models import Location
+from open_prices.moderation.models import Flag, FlagReason, FlagStatus
 from open_prices.prices import constants as price_constants
 from open_prices.prices.factories import PriceFactory
 from open_prices.prices.models import Price, PriceStatistics5y
@@ -30,7 +33,7 @@ PRODUCT_8001505005707 = {
     "product_name": "Nocciolata",
     "categories_tags": ["en:breakfasts", "en:spreads"],
     "labels_tags": ["en:no-gluten", "en:organic"],
-    "brands_tags": ["rigoni-di-asiago"],
+    "brands_tags": ["xx:rigoni-di-asiago"],
     "price_count": 15,
 }
 
@@ -39,9 +42,24 @@ PRODUCT_8850187002197 = {
     "product_name": "Riz 20 kg",
     "categories_tags": ["en:rices"],
     "labels_tags": [],
-    "brands_tags": ["royal-umbrella"],
+    "brands_tags": ["xx:royal-umbrella"],
     "price_count": 10,
 }
+
+
+class PriceForeignKeyIndexTest(TestCase):
+    def test_foreign_keys_have_a_single_index(self):
+        # see migration 0020: the index names must be the ones Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "prices")
+        for column in ["location_id", "product_id", "proof_id"]:
+            with self.subTest(column=column):
+                indexes = [
+                    name
+                    for name, c in constraints.items()
+                    if c["index"] and c["columns"] == [column]
+                ]
+                self.assertEqual(len(indexes), 1, indexes)
 
 
 class PriceQuerySetTest(TestCase):
@@ -167,6 +185,27 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             categories=[],
             locations=[cls.location],
         )
+        cls.challenge_ongoing_with_label = ChallengeFactory(
+            is_published=True,
+            start_date="2024-12-30",
+            end_date="2025-01-30",
+            categories=[],
+            labels=["en:organic"],
+        )
+        cls.challenge_ongoing_with_category_and_label = ChallengeFactory(
+            is_published=True,
+            start_date="2024-12-30",
+            end_date="2025-01-30",
+            categories=["en:spreads"],
+            labels=["en:organic"],
+        )
+        cls.challenge_ongoing_with_brand = ChallengeFactory(
+            is_published=True,
+            start_date="2024-12-30",
+            end_date="2025-01-30",
+            categories=[],
+            brands=["xx:rigoni-di-asiago"],
+        )
         cls.product_8001505005707 = ProductFactory(
             **PRODUCT_8001505005707
         )  # in challenge
@@ -193,6 +232,18 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
                 type=price_constants.TYPE_CATEGORY,
                 category_tag="en:hazelnut-spreads",  # child of 'en:spreads'
                 price_per=price_constants.PRICE_PER_UNIT,
+            )
+            cls.price_16 = PriceFactory(
+                type=price_constants.TYPE_CATEGORY,
+                category_tag="en:apples",
+                labels_tags=["en:organic"],
+                price_per=price_constants.PRICE_PER_KILOGRAM,
+            )
+            cls.price_17 = PriceFactory(
+                type=price_constants.TYPE_CATEGORY,
+                category_tag="en:apples",
+                labels_tags=["en:eu-organic"],  # child of 'en:organic'
+                price_per=price_constants.PRICE_PER_KILOGRAM,
             )
 
         with freeze_time("2025-01-30 22:00:00"):  # last day of the challenge
@@ -222,12 +273,24 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             )
 
     def test_in_challenge_queryset(self):
-        self.assertEqual(Price.objects.count(), 11)
+        self.assertEqual(Price.objects.count(), 13)
         self.assertEqual(
             Price.objects.in_challenge(self.challenge_ongoing_with_category).count(), 4
         )
         self.assertEqual(
             Price.objects.in_challenge(self.challenge_ongoing_with_location).count(), 2
+        )
+        self.assertEqual(
+            Price.objects.in_challenge(self.challenge_ongoing_with_label).count(), 4
+        )
+        self.assertEqual(
+            Price.objects.in_challenge(
+                self.challenge_ongoing_with_category_and_label
+            ).count(),
+            2,
+        )
+        self.assertEqual(
+            Price.objects.in_challenge(self.challenge_ongoing_with_brand).count(), 2
         )
 
     def test_has_location_property(self):
@@ -275,6 +338,21 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
                 self.assertEqual(
                     price.in_challenge(self.challenge_ongoing_with_location), False
                 )
+            # challenge_ongoing_with_label
+            self.assertEqual(
+                price.in_challenge(self.challenge_ongoing_with_label),
+                price in [self.price_12, self.price_16, self.price_17, self.price_22],
+            )
+            # challenge_ongoing_with_category_and_label
+            self.assertEqual(
+                price.in_challenge(self.challenge_ongoing_with_category_and_label),
+                price in [self.price_12, self.price_22],
+            )
+            # challenge_ongoing_with_brand
+            self.assertEqual(
+                price.in_challenge(self.challenge_ongoing_with_brand),
+                price in [self.price_12, self.price_22],
+            )
 
     def test_on_create_signal(self):
         for price in Price.objects.all():  # refresh_from_db
@@ -538,6 +616,12 @@ class PriceModelSaveTest(TransactionTestCase):
             price=3,
             price_per=price_constants.PRICE_PER_KILOGRAM,
         )
+        PriceFactory(
+            type=price_constants.TYPE_CATEGORY,
+            category_tag="en:olive-oils",
+            price=12,
+            price_per=price_constants.PRICE_PER_LITER,
+        )
         self.assertRaises(
             ValidationError,
             PriceFactory,
@@ -617,6 +701,10 @@ class PriceModelSaveTest(TransactionTestCase):
             PriceFactory(date=DATE_OK)
         for DATE_NOT_OK in ["3000-01-01", "01-01-2000"]:
             self.assertRaises(ValidationError, PriceFactory, date=DATE_NOT_OK)
+        with freeze_time("2025-01-01"):
+            PriceFactory(date="2025-01-01")
+            PriceFactory(date="2025-01-02")
+            self.assertRaises(ValidationError, PriceFactory, date="2025-01-03")
 
     def test_price_location_validation(self):
         location_osm = LocationFactory()
@@ -1034,6 +1122,40 @@ class PriceModelSaveTest(TransactionTestCase):
             # Delete the price so that we only compare to ref
             new_price.delete()
 
+    def test_price_set_is_duplicate_of_on_update(self):
+        user_session_1 = SessionFactory()
+        user_session_2 = SessionFactory()
+        proof_1 = ProofFactory(owner=user_session_1.user.user_id)
+        proof_2 = ProofFactory(owner=user_session_2.user.user_id)
+        location = LocationFactory()
+        product = ProductFactory()
+        price_kwargs = {
+            "type": "PRODUCT",
+            "location_osm_id": location.osm_id,
+            "location_osm_type": location.osm_type,
+            "product_code": product.code,
+            "date": "2025-01-01",
+            "currency": "EUR",
+            "price": Decimal("1.99"),
+        }
+        ref_price = PriceFactory(
+            **price_kwargs, proof_id=proof_1.id, owner=user_session_1.user.user_id
+        )
+        new_price = PriceFactory(
+            **price_kwargs, proof_id=proof_2.id, owner=user_session_2.user.user_id
+        )
+        self.assertEqual(new_price.duplicate_of_id, ref_price.id)
+        # edit the price so that it doesn't match anymore: no longer a duplicate
+        new_price.price = Decimal("2.49")
+        new_price.save()
+        new_price.refresh_from_db()
+        self.assertIsNone(new_price.duplicate_of_id)
+        # edit it back: duplicate again
+        new_price.price = Decimal("1.99")
+        new_price.save()
+        new_price.refresh_from_db()
+        self.assertEqual(new_price.duplicate_of_id, ref_price.id)
+
 
 class PriceModelUpdateTest(TestCase):
     @classmethod
@@ -1127,7 +1249,18 @@ class PriceModelUpdateCategoryTagTest(TestCase):
 
     def test_update_task_classmethod(self):
         self.assertEqual(Price.objects.count(), 3)
-        Price.update_task()
+        category_tags = dict(Price.objects.values_list("id", "category_tag"))
+        updated_count = Price.update_task()
+        self.assertEqual(
+            updated_count,
+            sum(
+                category_tags[price_id] != category_tag
+                for price_id, category_tag in Price.objects.values_list(
+                    "id", "category_tag"
+                )
+            ),
+        )
+        self.assertGreater(updated_count, 0)
         # the two kiwi prices now share the current canonical category tag
         self.assertEqual(Price.objects.filter(category_tag="en:kiwifruits").count(), 2)
         # the mandarin price was independently normalized to its own
@@ -1171,6 +1304,36 @@ class PriceModelDeleteTest(TestCase):
         self.assertEqual(self.user_proof.price_count, 0)
         self.assertEqual(self.location.price_count, 0)
         self.assertEqual(self.product.price_count, 0)
+
+    def test_flags_are_kept_and_closed(self):
+        price_id = self.price.id
+        flag_open = Flag.objects.create(
+            content_object=self.price, reason=FlagReason.WRONG_PRICE_VALUE
+        )
+        flag_closed = Flag.objects.create(
+            content_object=self.price,
+            reason=FlagReason.OTHER,
+            status=FlagStatus.CLOSED,
+        )
+        self.assertEqual(self.price.flags.count(), 2)
+        # delete price
+        self.price.delete()
+        # flags are kept (for moderation history), open ones are closed
+        self.assertEqual(Flag.objects.count(), 2)
+        flag_open.refresh_from_db()
+        self.assertEqual(flag_open.status, FlagStatus.CLOSED)
+        self.assertEqual(flag_open.object_id, price_id)
+        self.assertIsNone(flag_open.content_object)
+        flag_closed.refresh_from_db()
+        self.assertEqual(flag_closed.status, FlagStatus.CLOSED)
+
+    def test_flags_are_kept_and_closed_on_queryset_delete(self):
+        flag = Flag.objects.create(
+            content_object=self.price, reason=FlagReason.WRONG_PRICE_VALUE
+        )
+        Price.objects.filter(id=self.price.id).delete()
+        flag.refresh_from_db()
+        self.assertEqual(flag.status, FlagStatus.CLOSED)
 
 
 class PriceModelHistoryTest(TestCase):
@@ -1290,6 +1453,27 @@ class PriceCommandTest(TestCase):
         for price in Price.objects.all():
             self.assertEqual(price.product_code, "0123456789100")
             self.assertEqual(price.product_id, Product.objects.first().id)
+
+    def test_remove_duplicate_prices_command(self):
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        for _ in range(2):
+            PriceFactory(
+                type=price_constants.TYPE_PRODUCT,
+                product_code="0123456789100",
+                price=1.5,
+                proof=proof,
+                location=proof.location,
+            )
+        # dry run (default): nothing deleted
+        output = call_command("remove_duplicate_prices", "--verbosity=0")
+        self.assertEqual(
+            output,
+            "(dry run) Would delete 1 duplicate prices, would update 0 price tags",
+        )
+        self.assertEqual(proof.prices.count(), 2)
+        output = call_command("remove_duplicate_prices", "--apply", "--verbosity=0")
+        self.assertEqual(output, "Deleted 1 duplicate prices, updated 0 price tags")
+        self.assertEqual(proof.prices.count(), 1)
 
 
 class TestOutlierDetection(TestCase):
@@ -1436,3 +1620,11 @@ class TestOutlierDetection(TestCase):
             find_outliers(target_date=datetime.date.fromisoformat("2026-07-06"))
         )
         self.assertEqual(len(outliers), 0)
+
+
+class UpdatePriceCategoryTagsCommandTest(TestCase):
+    def test_update_price_category_tags(self):
+        with patch.object(Price, "update_task", return_value=2) as mock_update_task:
+            result = call_command("update_price_category_tags")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "2 prices updated")

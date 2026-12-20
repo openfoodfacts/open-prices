@@ -9,6 +9,7 @@ import unittest
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -16,6 +17,7 @@ from django.conf import settings
 from django.core import management
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import InMemoryUploadedFile
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from freezegun import freeze_time
@@ -29,6 +31,7 @@ from open_prices.common import constants
 from open_prices.common import google as common_google
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
+from open_prices.moderation.models import Flag, FlagReason, FlagStatus
 from open_prices.prices import constants as price_constants
 from open_prices.prices.factories import PriceFactory
 from open_prices.prices.models import Price
@@ -40,21 +43,46 @@ from open_prices.proofs.factories import (
     ProofPredictionFactory,
     ReceiptItemFactory,
 )
-from open_prices.proofs.ml import run_and_save_proof_prediction
 from open_prices.proofs.ml.classification import (
     proof_classification_model_config,
     run_and_save_proof_type_prediction,
 )
+from open_prices.proofs.ml.common import DiscountType, Unit
 from open_prices.proofs.ml.ocr import fetch_and_save_ocr_data
 from open_prices.proofs.ml.price_tags import (
     PRICE_TAG_DETECTOR_MODEL_NAME,
     PRICE_TAG_DETECTOR_MODEL_VERSION,
+    Label,
+    LabelPrice,
     create_price_tags_from_proof_prediction,
     extract_from_price_tag,
+    run_and_save_price_tag_classification_from_id,
     run_and_save_price_tag_detection,
+    run_and_save_price_tag_extraction,
+    update_price_tag_extraction,
 )
-from open_prices.proofs.ml.receipt_anonymization import AnonymizationResult
-from open_prices.proofs.ml.receipts import create_receipt_items_from_proof_prediction
+from open_prices.proofs.ml.receipt_anonymization import (
+    AnonymizationResult,
+    run_and_save_receipt_anonymization_prediction,
+)
+from open_prices.proofs.ml.receipt_location import (
+    get_location_suggestions,
+    get_user_location_counts,
+    normalize,
+)
+from open_prices.proofs.ml.receipts import (
+    RECEIPT_IMAGE_MAX_SIZE,
+    RECEIPT_ITEMS_CREATED_AT_KEY,
+    RECEIPT_SCHEMA_VERSION,
+    RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION,
+    Receipt,
+    create_receipt_items_from_proof_prediction,
+    create_receipt_items_if_missing,
+    extract_from_receipt,
+    get_product_codes_from_existing_prices,
+    get_receipt_image_media_resolution,
+    run_and_save_receipt_extraction_prediction,
+)
 from open_prices.proofs.models import (
     PriceTag,
     PriceTagPrediction,
@@ -67,9 +95,10 @@ from open_prices.proofs.utils import (
     crop_image,
     generate_image_thumbnail_cv2,
     match_category_price_tag_with_category_price,
-    match_price_tag_with_price,
     match_product_price_tag_with_product_price,
-    match_receipt_item_with_price,
+    match_proof_price_tags_with_prices,
+    match_proof_receipt_items_with_prices,
+    open_proof_image_cv2,
     save_anonymized_receipt,
     select_proof_image_dir,
 )
@@ -108,6 +137,19 @@ LOCATION_OSM_NODE_6509705997 = {
 }
 
 
+class ProofForeignKeyIndexTest(TestCase):
+    def test_location_foreign_key_has_a_single_index(self):
+        # see migration 0034: the index name must be the one Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "proofs")
+        indexes = [
+            name
+            for name, c in constraints.items()
+            if c["index"] and c["columns"] == ["location_id"]
+        ]
+        self.assertEqual(len(indexes), 1, indexes)
+
+
 class ProofDraftQuerySetTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -129,6 +171,14 @@ class ProofDraftQuerySetTest(TestCase):
     def test_draft_to_delete(self):
         self.assertEqual(Proof.objects.draft_to_delete().count(), 0)
         self.assertEqual(Proof.all_objects.draft_to_delete().count(), 1)
+
+    def test_cleanup_draft_proofs_command(self):
+        # deleted with the proof (cascade), but not counted as a proof
+        ProofPredictionFactory(proof=self.proof_draft_old)
+        result = management.call_command("cleanup_draft_proofs")
+        self.assertEqual(result, "Deleted 1 draft proofs")
+        self.assertEqual(Proof.all_objects.count(), 3)
+        self.assertFalse(Proof.all_objects.filter(id=self.proof_draft_old.id).exists())
 
 
 class ProofQuerySetTest(TestCase):
@@ -407,6 +457,19 @@ class ProofModelSaveTest(TestCase):
             ready_for_price_tag_validation=True,
             type=proof_constants.TYPE_PRICE_TAG,
         )
+        # ready_for_price_tag_validation & ready_for_llm_processing
+        self.assertRaises(
+            ValidationError,
+            ProofFactory,
+            ready_for_price_tag_validation=True,
+            ready_for_llm_processing=False,
+            type=proof_constants.TYPE_PRICE_TAG,
+        )
+        ProofFactory(
+            ready_for_price_tag_validation=False,
+            ready_for_llm_processing=False,
+            type=proof_constants.TYPE_PRICE_TAG,
+        )
 
     def test_proof_receipt_fields(self):
         # receipt_price_count
@@ -636,7 +699,7 @@ class ProofPropertyTest(TestCase):
         self.assertTrue(self.proof_receipt.date is None)
         self.assertTrue(self.proof_receipt.currency is None)
         self.assertEqual(self.proof_receipt.price_count, 1)
-        self.proof_receipt.set_missing_fields_from_prices()
+        self.assertTrue(self.proof_receipt.set_missing_fields_from_prices())
         self.assertEqual(self.proof_receipt.location, self.location_osm_1)
         self.assertEqual(
             self.proof_receipt.date, self.proof_receipt.prices.first().date
@@ -644,6 +707,31 @@ class ProofPropertyTest(TestCase):
         self.assertEqual(
             self.proof_receipt.currency, self.proof_receipt.prices.first().currency
         )
+
+    def test_set_missing_fields_from_prices_without_location(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        PriceFactory(proof_id=proof.id, location_osm_id=None, location_osm_type=None)
+        proof.refresh_from_db()
+        self.assertTrue(proof.location is None)
+        proof.set_missing_fields_from_prices()  # does not crash
+        proof.refresh_from_db()
+        self.assertTrue(proof.location is None)
+        self.assertEqual(proof.date, proof.prices.first().date)
+        self.assertEqual(proof.currency, proof.prices.first().currency)
+
+    def test_set_missing_fields_from_prices_with_online_location(self):
+        location_online = LocationFactory(type=location_constants.TYPE_ONLINE)
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        PriceFactory(
+            proof_id=proof.id,
+            location_id=location_online.id,
+            location_osm_id=None,
+            location_osm_type=None,
+        )
+        proof.refresh_from_db()
+        self.assertTrue(proof.set_missing_fields_from_prices())  # date & currency
+        # the location can't be filled from the ONLINE location: nothing to do
+        self.assertFalse(proof.set_missing_fields_from_prices())
 
 
 class ProofModelUpdateTest(TestCase):
@@ -727,6 +815,29 @@ class ProofModelDeleteTest(TestCase):
         self.location.refresh_from_db()
         self.assertEqual(self.user_session.user.proof_count, 0)
         self.assertEqual(self.location.proof_count, 0)
+
+    def test_flags_are_kept_and_closed(self):
+        proof_id = self.proof.id
+        flag = Flag.objects.create(
+            content_object=self.proof, reason=FlagReason.WRONG_TYPE
+        )
+        self.assertEqual(self.proof.flags.count(), 1)
+        # delete proof
+        self.proof.delete()
+        # flag is kept (for moderation history) and closed
+        self.assertEqual(Flag.objects.count(), 1)
+        flag.refresh_from_db()
+        self.assertEqual(flag.status, FlagStatus.CLOSED)
+        self.assertEqual(flag.object_id, proof_id)
+        self.assertIsNone(flag.content_object)
+
+    def test_flags_are_kept_and_closed_on_queryset_delete(self):
+        flag = Flag.objects.create(
+            content_object=self.proof, reason=FlagReason.WRONG_TYPE
+        )
+        Proof.objects.filter(id=self.proof.id).delete()
+        flag.refresh_from_db()
+        self.assertEqual(flag.status, FlagStatus.CLOSED)
 
 
 class ProofModelHistoryTest(TestCase):
@@ -869,17 +980,31 @@ class MLModelTest(TestCase):
         # Create a white blank image
         cls.image = np.ones((100, 100, 3), dtype=np.uint8) * 255
 
-    def test_run_and_save_proof_prediction_proof_file_not_found(self):
+    def test_open_proof_image_cv2(self):
+        # file not found: error log
         proof = ProofFactory()
-        # check that we emit an error log
-        with self.assertLogs("open_prices.proofs.ml", level="ERROR") as cm:
-            self.assertIsNone(run_and_save_proof_prediction(proof))
+        with self.assertLogs("open_prices.proofs.utils", level="ERROR") as cm:
+            self.assertIsNone(open_proof_image_cv2(proof))
             self.assertEqual(
                 cm.output,
                 [
-                    f"ERROR:open_prices.proofs.ml:Proof file not found: {proof.file_path_full}"
+                    f"ERROR:open_prices.proofs.utils:Proof file not found: {proof.file_path_full}"
                 ],
             )
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            NEW_IMAGE_DIR = Path(tmpdirname)
+            with self.settings(IMAGE_DIR=NEW_IMAGE_DIR):
+                # not a supported image type
+                pdf_file_path = NEW_IMAGE_DIR / "1.pdf"
+                pdf_file_path.write_text("test")
+                proof = ProofFactory(file_path=pdf_file_path)
+                self.assertIsNone(open_proof_image_cv2(proof))
+                # supported image type
+                file_path = NEW_IMAGE_DIR / "1.jpg"
+                cv2.imwrite(file_path.as_posix(), self.image)
+                proof = ProofFactory(file_path=file_path)
+                image = open_proof_image_cv2(proof)
+                self.assertEqual(image.shape, self.image.shape)
 
     def test_run_and_save_price_tag_detection_proof_deleted(self):
         proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
@@ -899,12 +1024,10 @@ class MLModelTest(TestCase):
             "open_prices.proofs.ml.price_tags.detect_price_tags",
             return_value=detect_price_tags_response,
         ):
-            result = run_and_save_price_tag_detection(
-                self.image, deleted_proof, run_extraction=False
-            )
+            result = run_and_save_price_tag_detection(self.image, deleted_proof)
             self.assertIsNone(result)
 
-    def test_run_and_save_proof_prediction_for_receipt_proof(self):
+    def test_run_ml_models_for_receipt_proof(self):
         predict_proof_type_response = [
             ("RECEIPT", 0.9786477088928223),
             ("PRICE_TAG", 0.021345501765608788),
@@ -937,13 +1060,12 @@ class MLModelTest(TestCase):
                         return_value=AnonymizationResult(words=[]),
                     ) as mock_anonymize_receipt,
                 ):
-                    run_and_save_proof_prediction(
-                        proof,
-                        run_price_tag_classification=False,
-                        run_price_tag_extraction=False,
-                        run_receipt_extraction=False,
-                    )
+                    # the image is read from the proof file
+                    run_and_save_proof_type_prediction(None, proof)
+                    run_and_save_price_tag_detection(None, proof)
+                    run_and_save_receipt_anonymization_prediction(None, proof)
                     mock_predict_proof_type.assert_called_once()
+                    # not a price tag proof
                     mock_detect_price_tags.assert_not_called()
                     mock_anonymize_receipt.assert_called_once()
 
@@ -997,7 +1119,7 @@ class MLModelTest(TestCase):
                 receipt_anonymization_prediction.delete()
                 proof.delete()
 
-    def test_run_and_save_proof_prediction_for_price_tag_proof(self):
+    def test_run_ml_models_for_price_tag_proof(self):
         predict_proof_type_response = [
             ("SHELF", 0.9786477088928223),
             ("PRICE_TAG", 0.021345501765608788),
@@ -1032,26 +1154,12 @@ class MLModelTest(TestCase):
                         "open_prices.proofs.ml.price_tags.detect_price_tags",
                         return_value=detect_price_tags_response,
                     ) as mock_detect_price_tags,
-                    unittest.mock.patch(
-                        "open_prices.proofs.ml.price_tags.predict_price_tag_type",
-                        return_value=[
-                            ("high-quality", 0.96),
-                            ("medium-quality", 0.03),
-                            ("invalid", 0.01),
-                        ],
-                    ) as mock_predict_price_tag_type,
                 ):
-                    run_and_save_proof_prediction(
-                        proof,
-                        run_price_tag_classification=True,
-                        run_price_tag_extraction=False,
-                        run_receipt_extraction=False,
-                    )
+                    # the image is read from the proof file
+                    run_and_save_proof_type_prediction(None, proof)
+                    run_and_save_price_tag_detection(None, proof)
                     mock_predict_proof_type.assert_called_once()
                     mock_detect_price_tags.assert_called_once()
-                    self.assertEqual(
-                        mock_predict_price_tag_type.call_count, 1
-                    )  # should be called for the detected price tag
 
                 proof_type_prediction = proof.predictions.filter(
                     type=proof_constants.PROOF_PREDICTION_CLASSIFICATION_TYPE
@@ -1109,23 +1217,12 @@ class MLModelTest(TestCase):
                 self.assertAlmostEqual(objects[0]["score"], 0.98)
                 self.assertEqual(objects[0]["bounding_box"], [0.5, 0.5, 1.0, 1.0])
 
-                price_tag_type_prediction = PriceTagPrediction.objects.filter(
-                    type=proof_constants.PRICE_TAG_CLASSIFICATION_TYPE
-                ).first()
-                self.assertIsNotNone(price_tag_type_prediction)
-                self.assertEqual(
-                    price_tag_type_prediction.type,
-                    proof_constants.PRICE_TAG_CLASSIFICATION_TYPE,
-                )
-                self.assertEqual(
-                    price_tag_type_prediction.data,
-                    {
-                        "prediction": [
-                            {"label": "high-quality", "score": 0.96},
-                            {"label": "medium-quality", "score": 0.03},
-                            {"label": "invalid", "score": 0.01},
-                        ]
-                    },
+                # the detected price tag was created
+                self.assertEqual(PriceTag.objects.filter(proof=proof).count(), 1)
+                # price tag ML models are run in the PriceTag post_save signal
+                # (muted in tests)
+                self.assertFalse(
+                    PriceTagPrediction.objects.filter(price_tag__proof=proof).exists()
                 )
 
                 # prediction_count was incremented
@@ -1180,24 +1277,15 @@ class MLModelTest(TestCase):
                     },
                 )
 
-                with unittest.mock.patch(
-                    "open_prices.proofs.ml.price_tags.predict_price_tag_type",
-                    return_value=[
-                        ("invalid", 0.96),
-                        ("medium-quality", 0.03),
-                        ("high-quality", 0.01),
-                    ],
-                ):
-                    result = run_and_save_price_tag_detection(
-                        self.image, proof, run_extraction=False
-                    )
+                result = run_and_save_price_tag_detection(self.image, proof)
         self.assertIsNone(result)
         price_tags = PriceTag.objects.filter(proof=proof).all()
         self.assertEqual(len(price_tags), 2)
         self.assertEqual(price_tags[0].bounding_box, [0.5, 0.5, 1.0, 1.0])
-        self.assertEqual(price_tags[0].tags, ["invalid"])
         self.assertEqual(price_tags[1].bounding_box, [0.1, 0.1, 0.2, 0.2])
-        self.assertEqual(price_tags[1].tags, ["invalid"])
+        # classification is run in the PriceTag post_save signal (muted in tests)
+        self.assertEqual(price_tags[0].tags, [])
+        self.assertEqual(price_tags[1].tags, [])
 
     def test_create_price_tags_from_proof_prediction(self):
         with tempfile.TemporaryDirectory() as tmpdirname:
@@ -1237,17 +1325,9 @@ class MLModelTest(TestCase):
                 )
                 before = timezone.now()
 
-                with unittest.mock.patch(
-                    "open_prices.proofs.ml.price_tags.predict_price_tag_type",
-                    return_value=[
-                        ("high-quality", 0.96),
-                        ("medium-quality", 0.03),
-                        ("invalid", 0.01),
-                    ],
-                ):
-                    results = create_price_tags_from_proof_prediction(
-                        proof, proof_prediction, threshold=0.41, run_extraction=False
-                    )
+                results = create_price_tags_from_proof_prediction(
+                    proof, proof_prediction, threshold=0.41
+                )
         after = timezone.now()
         self.assertEqual(len(results), 2)
         price_tags = PriceTag.objects.filter(proof=proof).all()
@@ -1262,7 +1342,40 @@ class MLModelTest(TestCase):
         self.assertEqual(price_tag.status, None)
         self.assertEqual(price_tag.created_by, None)
         self.assertEqual(price_tag.updated_by, None)
+        # classification is run in the PriceTag post_save signal (muted in tests)
+        self.assertEqual(price_tag.tags, [])
+
+    def test_run_and_save_price_tag_classification_from_id(self):
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            NEW_IMAGE_DIR = Path(tmpdirname)
+            file_path = NEW_IMAGE_DIR / "1.jpg"
+            cv2.imwrite(file_path.as_posix(), self.image)
+
+            # change temporarily settings.IMAGE_DIR
+            with self.settings(IMAGE_DIR=NEW_IMAGE_DIR):
+                proof = ProofFactory(
+                    file_path=file_path, type=proof_constants.TYPE_PRICE_TAG
+                )
+                price_tag = PriceTagFactory(
+                    proof=proof, bounding_box=[0.5, 0.5, 1.0, 1.0]
+                )
+                with unittest.mock.patch(
+                    "open_prices.proofs.ml.price_tags.predict_price_tag_type",
+                    return_value=[
+                        ("high-quality", 0.96),
+                        ("medium-quality", 0.03),
+                        ("invalid", 0.01),
+                    ],
+                ):
+                    run_and_save_price_tag_classification_from_id(price_tag.id)
+        price_tag.refresh_from_db()
         self.assertEqual(price_tag.tags, ["high-quality"])
+        self.assertTrue(
+            PriceTagPrediction.objects.filter(
+                price_tag=price_tag,
+                type=proof_constants.PRICE_TAG_CLASSIFICATION_TYPE,
+            ).exists()
+        )
 
     def test_extract_from_price_tag(self):
         with unittest.mock.patch(
@@ -1303,6 +1416,159 @@ class MLModelTest(TestCase):
                 generate_content_kwargs["config"].thinking_config.thinking_level.name,
                 "MINIMAL",
             )
+
+    def test_run_and_save_price_tag_extraction(self):
+        ProductFactory(code="3017620422003")
+        label = Label(
+            type="PRODUCT",
+            prices=[LabelPrice(price=2.5, currency="EUR", price_per=Unit.UNIT)],
+            origin=None,
+            organic=False,
+            barcode="3017620422003",
+            product_name="Nutella",
+        )
+        gemini_response = unittest.mock.MagicMock(parsed=label, text="", candidates=[])
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            NEW_IMAGE_DIR = Path(tmpdirname)
+            file_path = NEW_IMAGE_DIR / "1.jpg"
+            cv2.imwrite(file_path.as_posix(), self.image)
+
+            # change temporarily settings.IMAGE_DIR
+            with self.settings(IMAGE_DIR=NEW_IMAGE_DIR):
+                proof = ProofFactory(
+                    file_path=file_path, type=proof_constants.TYPE_PRICE_TAG
+                )
+                price_tag = PriceTagFactory(
+                    proof=proof, bounding_box=[0.5, 0.5, 1.0, 1.0]
+                )
+                with unittest.mock.patch(
+                    "open_prices.proofs.ml.price_tags.extract_from_price_tag",
+                    return_value=gemini_response,
+                ) as mock_extract:
+                    prediction = run_and_save_price_tag_extraction(price_tag)
+                    mock_extract.assert_called_once()
+        self.assertIsNotNone(prediction)
+        self.assertEqual(prediction.price_tag, price_tag)
+        self.assertEqual(prediction.type, proof_constants.PRICE_TAG_EXTRACTION_TYPE)
+        self.assertEqual(prediction.data["barcode"], "3017620422003")
+        self.assertEqual(prediction.data["raw_barcode"], "3017620422003")
+        # the barcode exists in DB: no similar barcodes search
+        self.assertEqual(prediction.data["similar_barcodes"], [])
+
+    def test_run_and_save_price_tag_extraction_failed(self):
+        gemini_response = unittest.mock.MagicMock(parsed=None, text="error")
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            NEW_IMAGE_DIR = Path(tmpdirname)
+            file_path = NEW_IMAGE_DIR / "1.jpg"
+            cv2.imwrite(file_path.as_posix(), self.image)
+
+            # change temporarily settings.IMAGE_DIR
+            with self.settings(IMAGE_DIR=NEW_IMAGE_DIR):
+                proof = ProofFactory(
+                    file_path=file_path, type=proof_constants.TYPE_PRICE_TAG
+                )
+                price_tag = PriceTagFactory(proof=proof)
+                with unittest.mock.patch(
+                    "open_prices.proofs.ml.price_tags.extract_from_price_tag",
+                    return_value=gemini_response,
+                ):
+                    prediction = run_and_save_price_tag_extraction(price_tag)
+        self.assertIsNone(prediction)
+        self.assertFalse(
+            PriceTagPrediction.objects.filter(
+                price_tag=price_tag, type=proof_constants.PRICE_TAG_EXTRACTION_TYPE
+            ).exists()
+        )
+
+
+class PriceTagExtractionNotReadyForLLMProcessingTest(TestCase):
+    def setUp(self):
+        # a real image: the extraction would otherwise stop before the model
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        file_path = Path(tmp_dir.name) / "1.jpg"
+        cv2.imwrite(file_path.as_posix(), np.zeros((100, 100, 3), dtype=np.uint8))
+        self.proof = ProofFactory(
+            file_path=file_path,
+            type=proof_constants.TYPE_PRICE_TAG,
+            ready_for_llm_processing=False,
+        )
+        self.price_tag = PriceTagFactory(
+            proof=self.proof, bounding_box=[0.5, 0.5, 1.0, 1.0]
+        )
+
+    def test_run_and_save_price_tag_extraction(self):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.price_tags.extract_from_price_tag"
+        ) as mock_extract:
+            self.assertIsNone(run_and_save_price_tag_extraction(self.price_tag))
+        mock_extract.assert_not_called()
+
+    def test_update_price_tag_extraction(self):
+        PriceTagPrediction.objects.create(
+            price_tag=self.price_tag,
+            type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+            model_name="gemini",
+            model_version="1",
+            data={},
+        )
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.price_tags.extract_from_price_tag"
+        ) as mock_extract:
+            self.assertIsNone(update_price_tag_extraction(self.price_tag.id))
+        mock_extract.assert_not_called()
+
+
+class LabelSelectedPriceTest(TestCase):
+    def build_label(self, type, prices):
+        return Label(
+            type=type,
+            prices=[
+                LabelPrice(price=price, currency="EUR", price_per=price_per)
+                for (price, price_per) in prices
+            ],
+            origin=None,
+            organic=False,
+            barcode="",
+            product_name="",
+        )
+
+    def test_selected_price_category(self):
+        for prices, expected in [
+            # price per KILOGRAM first
+            ([(3, Unit.UNIT), (2, Unit.KILOGRAM)], (2, Unit.KILOGRAM)),
+            ([(10, Unit.LITER), (2, Unit.KILOGRAM)], (2, Unit.KILOGRAM)),
+            # then price per LITER (no longer converted to KILOGRAM)
+            ([(10, Unit.LITER)], (10, Unit.LITER)),
+            ([(5, Unit.UNIT), (10, Unit.LITER)], (10, Unit.LITER)),
+            # then price per UNIT
+            ([(3, Unit.UNIT)], (3, Unit.UNIT)),
+        ]:
+            with self.subTest(prices=prices):
+                selected_price = self.build_label("CATEGORY", prices).selected_price
+                self.assertEqual(selected_price.price, expected[0])
+                self.assertEqual(selected_price.price_per, expected[1])
+
+    def test_selected_price_category_discounted_per_liter(self):
+        label = self.build_label("CATEGORY", [(10, Unit.LITER), (8, Unit.LITER)])
+        label.prices[1].price_is_discounted = True
+        label.prices[1].discount_type = DiscountType.SALE
+        selected_price = label.selected_price
+        self.assertEqual(selected_price.price, 8)
+        self.assertEqual(selected_price.price_per, Unit.LITER)
+        self.assertTrue(selected_price.price_is_discounted)
+        self.assertEqual(selected_price.price_without_discount, 10)
+
+    def test_selected_price_product(self):
+        # only the price per UNIT is considered
+        selected_price = self.build_label(
+            "PRODUCT", [(15, Unit.LITER), (3, Unit.UNIT)]
+        ).selected_price
+        self.assertEqual(selected_price.price, 3)
+        self.assertEqual(selected_price.price_per, Unit.UNIT)
+        self.assertIsNone(
+            self.build_label("PRODUCT", [(15, Unit.LITER)]).selected_price
+        )
 
 
 class TestSelectProofImageDir(TestCase):
@@ -1862,20 +2128,40 @@ class PriceTagMatchingUtilsTest(TestCase):
             )
         )
 
-    def test_match_price_tag_with_price(self):
-        self.assertTrue(
-            match_price_tag_with_price(self.price_tag_product, self.price_product)
+    def test_match_proof_price_tags_with_prices(self):
+        # dry run: matches are returned, but not saved
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertEqual(
+            [(pt.id, p.id, match_type) for pt, p, match_type in matches],
+            [
+                (self.price_tag_product.id, self.price_product.id, "product"),
+                (self.price_tag_category.id, self.price_category.id, "category"),
+            ],
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_product, self.price_category)
+        self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 0)
+        # real run
+        match_proof_price_tags_with_prices(self.proof)
+        self.price_tag_product.refresh_from_db()
+        self.assertEqual(self.price_tag_product.price_id, self.price_product.id)
+        self.assertEqual(
+            self.price_tag_product.status,
+            proof_constants.PriceTagStatus.linked_to_price,
         )
-        self.assertTrue(
-            match_price_tag_with_price(self.price_tag_category, self.price_category)
+        self.price_tag_category.refresh_from_db()
+        self.assertEqual(self.price_tag_category.price_id, self.price_category.id)
+        # nothing left to match
+        self.assertEqual(match_proof_price_tags_with_prices(self.proof), [])
+
+    def test_match_proof_price_tags_with_prices_price_only(self):
+        # wrong barcode prediction: fallback on the price (unique in the proof)
+        PriceTagPrediction.objects.filter(price_tag=self.price_tag_product).update(
+            data={"selected_price": {"price": 1.5}, "barcode": "0123456789999"}
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_category, self.price_product)
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertIn(
+            (self.price_tag_product, self.price_product, "price_only"), matches
         )
-        # add extra prices with the same price
+        # same price twice in the proof: no price-only match
         PriceFactory(
             type=price_constants.TYPE_PRODUCT,
             product_code="0123456789101",
@@ -1883,20 +2169,112 @@ class PriceTagMatchingUtilsTest(TestCase):
             proof=self.proof,
             location=self.proof.location,
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_product, self.price_product)
-        )
-        PriceFactory(
-            type=price_constants.TYPE_CATEGORY,
-            category_tag="en:apples",
-            price=2.5,
-            price_per=price_constants.PRICE_PER_KILOGRAM,
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertEqual([match_type for _, _, match_type in matches], ["category"])
+
+    def test_match_proof_price_tags_with_prices_skip_handled(self):
+        # price tag already handled by a user (ex: deleted): skipped
+        self.price_tag_product.status = proof_constants.PriceTagStatus.deleted
+        self.price_tag_product.save()
+        # price already linked to another price tag: skipped
+        PriceTagFactory(
+            bounding_box=[0.3, 0.3, 0.4, 0.4],
             proof=self.proof,
-            location=self.proof.location,
+            price=self.price_category,
+            status=proof_constants.PriceTagStatus.linked_to_price,
         )
-        self.assertFalse(
-            match_price_tag_with_price(self.price_tag_category, self.price_category)
+        self.assertEqual(
+            match_proof_price_tags_with_prices(self.proof, dry_run=True), []
         )
+
+    def test_match_proof_price_tags_with_prices_without_prediction(self):
+        # price tag without extraction prediction (no barcode): no crash
+        PriceTagFactory(bounding_box=[0.3, 0.3, 0.4, 0.4], proof=self.proof)
+        matches = match_proof_price_tags_with_prices(self.proof, dry_run=True)
+        self.assertEqual(len(matches), 2)
+
+    def test_match_price_tags_with_existing_prices_command(self):
+        output = management.call_command(
+            "match_price_tags_with_existing_prices", "--dry-run", stdout=io.StringIO()
+        )
+        self.assertEqual(
+            output,
+            "(dry run) Matched 2 price tags on 1 proofs "
+            "(product: 1, category: 1, price_only: 0)",
+        )
+        self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 0)
+        output = management.call_command(
+            "match_price_tags_with_existing_prices", stdout=io.StringIO()
+        )
+        self.assertTrue(output.startswith("Matched 2 price tags on 1 proofs"))
+        self.assertEqual(self.proof.price_tags.filter(price__isnull=False).count(), 2)
+
+    def test_match_price_tags_with_existing_prices_command_days(self):
+        # no recent activity on the proof: skipped with --days
+        old = timezone.now() - timedelta(days=10)
+        Price.objects.filter(proof=self.proof).update(created=old)
+        PriceTag.objects.filter(proof=self.proof).update(created=old)
+        output = management.call_command(
+            "match_price_tags_with_existing_prices", "--days=8", "--verbosity=0"
+        )
+        self.assertTrue(output.startswith("Matched 0 price tags on 0 proofs"))
+        # a new price: the proof is processed again
+        Price.objects.filter(id=self.price_product.id).update(created=timezone.now())
+        output = management.call_command(
+            "match_price_tags_with_existing_prices", "--days=8", "--verbosity=0"
+        )
+        self.assertTrue(output.startswith("Matched 2 price tags on 1 proofs"))
+
+
+class GetProductCodesFromExistingPricesTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.location = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        cls.location_other = LocationFactory()
+        cls.proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=cls.location.osm_id,
+            location_osm_type=cls.location.osm_type,
+        )
+        for product_name, product_code, location in [
+            ("NUTELLA 400G", "3017620422003", cls.location),
+            ("COCA COLA 1.5L", "5449000054227", cls.location),
+            ("COCA COLA 1.5L", "5449000054227", cls.location),  # same code
+            ("EVIAN 1L", "3068320114453", cls.location_other),  # other location
+        ]:
+            PriceFactory(
+                product_name=product_name,
+                product_code=product_code,
+                location_osm_id=location.osm_id,
+                location_osm_type=location.osm_type,
+            )
+
+    def test_get_product_codes_from_existing_prices(self):
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof, ["NUTELLA 400G", "COCA COLA 1.5L", "EVIAN 1L", "UNKNOWN"]
+        )
+        self.assertEqual(
+            product_lookup,
+            {"NUTELLA 400G": "3017620422003", "COCA COLA 1.5L": "5449000054227"},
+        )
+
+    def test_get_product_codes_from_existing_prices_multiple_codes(self):
+        # several product codes for the same product name: the last one is kept
+        PriceFactory(
+            product_name="NUTELLA 400G",
+            product_code="3017620425035",
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof, ["NUTELLA 400G"]
+        )
+        self.assertIn(
+            product_lookup["NUTELLA 400G"], ["3017620422003", "3017620425035"]
+        )
+
+    def test_get_product_codes_from_existing_prices_no_product_names(self):
+        self.assertEqual(get_product_codes_from_existing_prices(self.proof, []), {})
 
 
 class CreateReceiptItemsFromProofPredictionTest(TestCase):
@@ -1966,6 +2344,477 @@ class CreateReceiptItemsFromProofPredictionTest(TestCase):
         )
         created = create_receipt_items_from_proof_prediction(proof, proof_prediction)
         self.assertFalse(created[0].predicted_data["organic"])
+
+
+class ExtractFromReceiptTest(TestCase):
+    def test_receipt_schema(self):
+        self.assertEqual(RECEIPT_SCHEMA_VERSION, "2.2")
+        self.assertIn("item_count", Receipt.model_json_schema()["properties"])
+
+    def test_get_receipt_image_media_resolution(self):
+        for height, width, media_resolution in [
+            (6000, 1000, RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION),
+            (2500, 1000, RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION),  # ratio 2.5
+            (2499, 1000, None),
+            (1500, 1000, None),
+            (1000, 1500, None),  # landscape
+        ]:
+            with self.subTest(height=height, width=width):
+                image = np.zeros((height, width, 3), dtype=np.uint8)
+                self.assertEqual(
+                    get_receipt_image_media_resolution(image), media_resolution
+                )
+
+    def extract(self, image):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.genai.Client"
+        ) as mock_client_class:
+            mock_client = mock_client_class.return_value.__enter__.return_value
+            mock_client.models.generate_content.return_value.text = json.dumps(
+                {"store_name": "Monoprix", "item_count": 12, "items": []}
+            )
+            data = extract_from_receipt(image)
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        prompt, image_part = call_kwargs["contents"]
+        self.assertIn("null", prompt)
+        self.assertEqual(call_kwargs["config"].response_schema, Receipt)
+        self.assertEqual(image_part.inline_data.mime_type, "image/webp")
+        sent_image = cv2.imdecode(
+            np.frombuffer(image_part.inline_data.data, dtype=np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        return data, image_part, sent_image
+
+    def test_extract_from_receipt_tall_image(self):
+        # long & narrow receipt: resized & sent with a higher media resolution
+        image = np.zeros((6000, 1000, 3), dtype=np.uint8)
+        data, image_part, sent_image = self.extract(image)
+        self.assertEqual(sent_image.shape[:2], (RECEIPT_IMAGE_MAX_SIZE, 341))
+        self.assertEqual(
+            image_part.media_resolution.level, RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION
+        )
+        self.assertEqual(
+            data,
+            {
+                "store_name": "Monoprix",
+                "item_count": 12,
+                "items": [],
+                "image_media_resolution": "MEDIA_RESOLUTION_ULTRA_HIGH",
+            },
+        )
+
+    def test_extract_from_receipt_short_image(self):
+        # short receipt: not resized (smaller than the max size), default media
+        # resolution
+        image = np.zeros((1500, 1000, 3), dtype=np.uint8)
+        data, image_part, sent_image = self.extract(image)
+        self.assertEqual(sent_image.shape[:2], (1500, 1000))
+        self.assertIsNone(image_part.media_resolution)
+        self.assertIsNone(data["image_media_resolution"])
+
+
+class RunAndSaveReceiptExtractionPredictionTest(TestCase):
+    def setUp(self):
+        self.proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        self.image = np.zeros((10, 10, 3), dtype=np.uint8)
+
+    def run_extraction(self, proof, **kwargs):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={"store_name": "Monoprix", "items": []},
+        ) as mock_extract_from_receipt:
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                self.image, proof, **kwargs
+            )
+        return proof_prediction, mock_extract_from_receipt
+
+    def test_not_a_receipt(self):
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+
+    def test_not_ready_for_llm_processing(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+        )
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+
+    def test_existing_prediction(self):
+        existing_proof_prediction = ProofPredictionFactory(
+            proof=self.proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            model_name=common_google.GEMINI_MODEL_NAME,
+            data={"items": []},
+        )
+        # without overwrite: skipped
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        self.assertIsNone(proof_prediction)
+        mock_extract_from_receipt.assert_not_called()
+        # with overwrite: replaced
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(
+            self.proof, overwrite=True
+        )
+        mock_extract_from_receipt.assert_called_once()
+        self.assertEqual(proof_prediction.data["store_name"], "Monoprix")
+        self.assertFalse(
+            ProofPrediction.objects.filter(id=existing_proof_prediction.id).exists()
+        )
+
+    def test_other_prediction_types_are_ignored(self):
+        # ex: the proof type classification prediction
+        ProofPredictionFactory(proof=self.proof)
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        mock_extract_from_receipt.assert_called_once()
+        self.assertEqual(
+            proof_prediction.type,
+            proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+        )
+        self.assertEqual(self.proof.predictions.count(), 2)
+
+    def test_create_receipt_items_from_other_prediction_type(self):
+        proof_prediction = ProofPredictionFactory(proof=self.proof)  # classification
+        self.assertEqual(
+            create_receipt_items_from_proof_prediction(self.proof, proof_prediction),
+            [],
+        )
+
+
+class ReceiptItemsCreationDraftProofTest(TestCase):
+    """Draft proofs: the receipt items are created once the proof is finalized
+    (with its location), whatever finishes last (extraction or finalization)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.location = LocationFactory(**LOCATION_OSM_NODE_652825274)
+        PriceFactory(
+            product_name="NUTELLA 400G",
+            product_code="3017620422003",
+            location_osm_id=cls.location.osm_id,
+            location_osm_type=cls.location.osm_type,
+        )
+        cls.image = np.zeros((10, 10, 3), dtype=np.uint8)
+
+    def run_extraction(self, proof):
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={
+                "items": [
+                    {"product_name": "NUTELLA 400G", "type": "PRODUCT", "price": 3.5}
+                ]
+            },
+        ):
+            return run_and_save_receipt_extraction_prediction(self.image, proof)
+
+    def finalize(self, proof):
+        proof.location_osm_id = self.location.osm_id
+        proof.location_osm_type = self.location.osm_type
+        proof.draft = False
+        proof.save()
+
+    def assert_receipt_item_enriched(self, proof):
+        self.assertEqual(proof.receipt_items.count(), 1)
+        self.assertEqual(
+            proof.receipt_items.first().predicted_data["predicted_product_code"],
+            "3017620422003",
+        )
+
+    def test_non_draft_proof(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        self.run_extraction(proof)
+        self.assert_receipt_item_enriched(proof)
+
+    def test_draft_proof_extraction_then_finalization(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        self.assertIsNotNone(self.run_extraction(proof))
+        self.assertEqual(proof.receipt_items.count(), 0)
+        self.finalize(proof)
+        self.assert_receipt_item_enriched(proof)
+        # saving the proof again doesn't create duplicates
+        proof.save()
+        self.assertEqual(proof.receipt_items.count(), 1)
+
+    def test_draft_proof_without_items(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        ProofPredictionFactory(
+            proof=proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            data={"items": []},
+        )
+        self.finalize(proof)
+        # only the prediction is read
+        with self.assertNumQueries(1):
+            self.assertEqual(create_receipt_items_if_missing(proof), [])
+        self.assertEqual(proof.receipt_items.count(), 0)
+
+    def test_receipt_items_created_once(self):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        proof_prediction = self.run_extraction(proof)
+        self.assert_receipt_item_enriched(proof)
+        # the prediction is flagged, its data is not enriched
+        proof_prediction.refresh_from_db()
+        self.assertIn(RECEIPT_ITEMS_CREATED_AT_KEY, proof_prediction.data)
+        self.assertNotIn("predicted_product_code", proof_prediction.data["items"][0])
+        # no rerun: only the prediction is read
+        with self.assertNumQueries(1):
+            self.assertEqual(create_receipt_items_if_missing(proof), [])
+        # deleted items are not created again
+        proof.receipt_items.all().delete()
+        proof.save()
+        self.assertEqual(proof.receipt_items.count(), 0)
+
+    def test_draft_proof_finalization_then_extraction(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        # the extraction task got the proof before its finalization
+        outdated_proof = Proof.all_objects.get(id=proof.id)
+        self.finalize(proof)
+        self.assertEqual(proof.receipt_items.count(), 0)
+        self.run_extraction(outdated_proof)
+        self.assert_receipt_item_enriched(proof)
+
+
+class ReceiptLocationSuggestionsTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.location_carrefour_market = LocationFactory(
+            osm_name="Carrefour Market",
+            osm_brand="Carrefour",
+            osm_display_name="Carrefour Market, 12, Rue Gambetta, Grenoble, 38000, France",
+        )
+        cls.location_carrefour_city = LocationFactory(
+            osm_name="Carrefour City",
+            osm_brand="Carrefour",
+            osm_display_name="Carrefour City, 5, Avenue Alsace, Grenoble, 38000, France",
+        )
+        cls.location_monoprix = LocationFactory(
+            osm_name="Monoprix",
+            osm_brand="Monoprix",
+            osm_display_name="Monoprix, 3, Rue du Midi, Grenoble, 38000, France",
+        )
+        cls.location_lidl = LocationFactory(osm_name="Lidl", osm_brand="Lidl")
+        cls.location_online = LocationFactory(type=location_constants.TYPE_ONLINE)
+        # user_1 receipts: carrefour market x1, carrefour city x1, monoprix x2, online x1
+        for location in [
+            cls.location_carrefour_market,
+            cls.location_carrefour_city,
+            cls.location_monoprix,
+            cls.location_monoprix,
+        ]:
+            cls.create_proof("user_1", location)
+        ProofFactory(
+            owner="user_1",
+            type=proof_constants.TYPE_RECEIPT,
+            location_id=cls.location_online.id,
+            location_osm_id=None,
+            location_osm_type=None,
+        )
+        # user_1 other proof types (ignored): lidl
+        for proof_type in [
+            proof_constants.TYPE_PRICE_TAG,
+            proof_constants.TYPE_SHOP_IMPORT,
+        ]:
+            cls.create_proof("user_1", cls.location_lidl, type=proof_type)
+        # user_2 history: lidl
+        cls.create_proof("user_2", cls.location_lidl)
+        # the receipt (no location yet)
+        cls.proof_receipt = ProofFactory(
+            owner="user_1", type=proof_constants.TYPE_RECEIPT
+        )
+
+    @classmethod
+    def create_proof(cls, owner, location, **kwargs):
+        return ProofFactory(
+            owner=owner,
+            location_osm_id=location.osm_id,
+            location_osm_type=location.osm_type,
+            **{"type": proof_constants.TYPE_RECEIPT, **kwargs},
+        )
+
+    def test_normalize(self):
+        self.assertEqual(normalize(None), "")
+        self.assertEqual(normalize("  E.Leclerc   DRIVE "), "e leclerc drive")
+        self.assertEqual(normalize("Géant Casino"), "geant casino")
+        self.assertEqual(normalize("ΆλφαΜέγα"), "αλφαμεγα")  # non-latin kept
+
+    def test_get_user_location_counts(self):
+        counts = get_user_location_counts(self.proof_receipt)
+        # other users, other proof types & online locations are ignored
+        self.assertEqual(
+            dict(counts),
+            {
+                self.location_carrefour_market.id: 1,
+                self.location_carrefour_city.id: 1,
+                self.location_monoprix.id: 2,
+            },
+        )
+        # the proof itself is ignored
+        proof = self.create_proof("user_3", self.location_lidl)
+        self.assertEqual(get_user_location_counts(proof), {})
+        # anonymous user: no history
+        proof_anonymous = ProofFactory(owner=settings.ANONYMOUS_USER_ID)
+        self.create_proof(settings.ANONYMOUS_USER_ID, self.location_lidl)
+        self.assertEqual(get_user_location_counts(proof_anonymous), {})
+
+    def test_get_user_location_counts_before(self):
+        proof_old = self.create_proof(
+            "user_4",
+            self.location_lidl,
+            created=timezone.now() - timedelta(days=10),
+        )
+        self.create_proof("user_4", self.location_monoprix)
+        proof_receipt = ProofFactory(owner="user_4")
+        self.assertEqual(len(get_user_location_counts(proof_receipt)), 2)
+        self.assertEqual(
+            dict(
+                get_user_location_counts(
+                    proof_receipt, before=timezone.now() - timedelta(days=1)
+                )
+            ),
+            {proof_old.location_id: 1},
+        )
+
+    def test_get_location_suggestions_exact_name(self):
+        suggestions = get_location_suggestions(
+            self.proof_receipt, {"store_name": "CARREFOUR MARKET"}
+        )
+        self.assertEqual(len(suggestions), 3)
+        self.assertEqual(
+            suggestions[0]["location_id"], self.location_carrefour_market.id
+        )
+        self.assertEqual(suggestions[0]["score"], 1.0)
+        self.assertEqual(suggestions[0]["sources"], ["user"])
+        scores = [suggestion["score"] for suggestion in suggestions]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_get_location_suggestions_brand_and_address(self):
+        # same brand for both Carrefour: the address makes the difference
+        suggestions = get_location_suggestions(
+            self.proof_receipt,
+            {"store_name": "CARREFOUR", "store_address": "5 avenue Alsace"},
+        )
+        self.assertEqual(suggestions[0]["location_id"], self.location_carrefour_city.id)
+        self.assertEqual(
+            suggestions[1]["location_id"], self.location_carrefour_market.id
+        )
+
+    def test_get_location_suggestions_without_store_details(self):
+        # no store details: the location used the most by the user first
+        suggestions = get_location_suggestions(self.proof_receipt, {})
+        self.assertEqual(suggestions[0]["location_id"], self.location_monoprix.id)
+        self.assertEqual(suggestions[0]["score"], 0)
+
+    def test_get_location_suggestions_limit(self):
+        suggestions = get_location_suggestions(
+            self.proof_receipt, {"store_name": "Monoprix"}, limit=2
+        )
+        self.assertEqual(len(suggestions), 2)
+        self.assertEqual(suggestions[0]["location_id"], self.location_monoprix.id)
+
+    def test_get_location_suggestions_without_user_history(self):
+        proof = ProofFactory(owner="user_5", type=proof_constants.TYPE_RECEIPT)
+        self.assertEqual(get_location_suggestions(proof, {"store_name": "Lidl"}), [])
+
+    def test_run_and_save_receipt_extraction_prediction(self):
+        image = np.zeros((10, 10, 3), dtype=np.uint8)
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.receipts.extract_from_receipt",
+            return_value={"store_name": "Monoprix", "items": []},
+        ):
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                image, self.proof_receipt
+            )
+        self.assertEqual(
+            proof_prediction.data["schema_version"], RECEIPT_SCHEMA_VERSION
+        )
+        self.assertEqual(len(proof_prediction.data["predicted_locations"]), 3)
+        self.assertEqual(
+            proof_prediction.data["predicted_locations"][0]["location_id"],
+            self.location_monoprix.id,
+        )
+
+    def test_run_and_save_receipt_extraction_prediction_suggestions_error(self):
+        # an error in the location suggestions doesn't prevent saving the prediction
+        image = np.zeros((10, 10, 3), dtype=np.uint8)
+        with (
+            unittest.mock.patch(
+                "open_prices.proofs.ml.receipts.extract_from_receipt",
+                return_value={"store_name": "Monoprix", "items": []},
+            ),
+            unittest.mock.patch(
+                "open_prices.proofs.ml.receipts.get_location_suggestions",
+                side_effect=Exception("error"),
+            ),
+        ):
+            proof_prediction = run_and_save_receipt_extraction_prediction(
+                image, self.proof_receipt
+            )
+        self.assertEqual(proof_prediction.data["store_name"], "Monoprix")
+        self.assertNotIn("predicted_locations", proof_prediction.data)
+
+
+class ReceiptItemModelTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        cls.price = PriceFactory(proof=cls.proof, location=cls.proof.location)
+        cls.proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        cls.price_2 = PriceFactory(proof=cls.proof_2, location=cls.proof_2.location)
+
+    def test_create_receipt_item_invalid_proof_type(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(proof__type=proof_constants.TYPE_PRICE_TAG)
+        self.assertEqual(str(cm.exception), "{'proof': ['Should have type RECEIPT.']}")
+
+    def test_create_receipt_item_proof_prediction_of_another_proof(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(
+                proof=self.proof,
+                proof_prediction=ProofPredictionFactory(proof=self.proof_2),
+            )
+        self.assertEqual(
+            str(cm.exception),
+            "{'proof_prediction': ['Should belong to the same proof.']}",
+        )
+
+    def test_create_receipt_item_price_of_another_proof(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(proof=self.proof, price=self.price_2)
+        self.assertEqual(
+            str(cm.exception), "{'price': ['Should belong to the same proof.']}"
+        )
+
+    def test_create_receipt_item_with_price_sets_status(self):
+        receipt_item = ReceiptItemFactory(proof=self.proof, price=self.price)
+        self.assertEqual(
+            receipt_item.status,
+            proof_constants.ReceiptItemStatus.linked_to_price.value,
+        )
+
+    def test_create_receipt_item_with_price_invalid_status(self):
+        with self.assertRaises(ValidationError) as cm:
+            ReceiptItemFactory(
+                proof=self.proof,
+                price=self.price,
+                status=proof_constants.ReceiptItemStatus.deleted.value,
+            )
+        self.assertEqual(
+            str(cm.exception),
+            "{'status': ['Should be `linked_to_price` when price_id is set.']}",
+        )
+
+    def test_create_receipt_item_empty_predicted_data(self):
+        receipt_item = ReceiptItemFactory(proof=self.proof, predicted_data={})
+        self.assertEqual(receipt_item.predicted_data, {})
 
 
 class ReceiptItemQuerySetTest(TestCase):
@@ -2054,9 +2903,28 @@ class ReceiptItemMatchingUtilsTest(TestCase):
             location=cls.proof.location,
         )
 
-    def test_match_receipt_item_with_price(self):
-        self.assertTrue(match_receipt_item_with_price(self.receipt_item, self.price))
-        # add an extra price with the same price
+    def test_match_proof_receipt_items_with_prices(self):
+        # dry run: matches are returned, but not saved
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True),
+            [(self.receipt_item, self.price)],
+        )
+        self.assertEqual(
+            self.proof.receipt_items.filter(price__isnull=False).count(), 0
+        )
+        # real run
+        match_proof_receipt_items_with_prices(self.proof)
+        self.receipt_item.refresh_from_db()
+        self.assertEqual(self.receipt_item.price_id, self.price.id)
+        self.assertEqual(
+            self.receipt_item.status,
+            proof_constants.ReceiptItemStatus.linked_to_price.value,
+        )
+        # nothing left to match
+        self.assertEqual(match_proof_receipt_items_with_prices(self.proof), [])
+
+    def test_match_proof_receipt_items_with_prices_not_unique(self):
+        # same price twice in the proof: no match
         PriceFactory(
             type=price_constants.TYPE_PRODUCT,
             product_code="0123456789101",
@@ -2064,7 +2932,83 @@ class ReceiptItemMatchingUtilsTest(TestCase):
             proof=self.proof,
             location=self.proof.location,
         )
-        self.assertFalse(match_receipt_item_with_price(self.receipt_item, self.price))
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
+        )
+
+    def test_match_proof_receipt_items_with_prices_skip_handled(self):
+        # receipt item already handled by a user (ex: deleted): skipped
+        self.receipt_item.status = proof_constants.ReceiptItemStatus.deleted.value
+        self.receipt_item.save()
+        # receipt item without predicted price: skipped
+        ReceiptItemFactory(predicted_data={}, proof=self.proof)
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
+        )
+
+    def test_match_proof_receipt_items_with_prices_skip_price_linked_elsewhere(self):
+        # price already linked to a receipt item of another proof: skipped
+        other_receipt_item = ReceiptItemFactory(
+            proof=ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        )
+        ReceiptItem.objects.filter(id=other_receipt_item.id).update(price=self.price)
+        self.assertEqual(
+            match_proof_receipt_items_with_prices(self.proof, dry_run=True), []
+        )
+
+    def test_match_receipt_items_with_existing_prices_command(self):
+        output = management.call_command(
+            "match_receipt_items_with_existing_prices",
+            "--dry-run",
+            stdout=io.StringIO(),
+        )
+        self.assertEqual(output, "(dry run) Matched 1 receipt items on 1 proofs")
+        self.assertEqual(
+            self.proof.receipt_items.filter(price__isnull=False).count(), 0
+        )
+        management.call_command(
+            "match_receipt_items_with_existing_prices", stdout=io.StringIO()
+        )
+        self.assertEqual(
+            self.proof.receipt_items.filter(price__isnull=False).count(), 1
+        )
+
+    def test_match_receipt_items_with_existing_prices_command_days(self):
+        # no recent activity on the proof: skipped with --days
+        old = timezone.now() - timedelta(days=10)
+        Price.objects.filter(proof=self.proof).update(created=old)
+        ReceiptItem.objects.filter(proof=self.proof).update(created=old)
+        output = management.call_command(
+            "match_receipt_items_with_existing_prices", "--days=8", "--verbosity=0"
+        )
+        self.assertEqual(output, "Matched 0 receipt items on 0 proofs")
+        # without --days: all the proofs
+        output = management.call_command(
+            "match_receipt_items_with_existing_prices", "--verbosity=0"
+        )
+        self.assertEqual(output, "Matched 1 receipt items on 1 proofs")
+
+    def test_match_receipt_items_with_existing_prices_command_batches(self):
+        proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        ReceiptItemFactory(predicted_data={"price": 5}, proof=proof_2)
+        PriceFactory(price=5, proof=proof_2, location=proof_2.location)
+        # 1 proof per batch: all the proofs are still processed
+        out = io.StringIO()
+        with unittest.mock.patch(
+            "open_prices.proofs.management.commands.match_receipt_items_with_existing_prices.BATCH_SIZE",
+            1,
+        ):
+            management.call_command(
+                "match_receipt_items_with_existing_prices", stdout=out
+            )
+        self.assertEqual(
+            ReceiptItem.objects.filter(
+                proof__in=[self.proof, proof_2], price__isnull=False
+            ).count(),
+            2,
+        )
+        self.assertIn("Processed 1/2 proofs", out.getvalue())
+        self.assertIn("Processed 2/2 proofs", out.getvalue())
 
 
 class TestComputeFileMd5(TestCase):
@@ -2286,3 +3230,305 @@ class TestSaveAnonymizedReceipt(unittest.TestCase):
                 )
                 area = new_image[y_min:y_max, x_min:x_max]
                 self.assertTrue(np.all(area == 0))
+
+
+class RunMLModelsCommandTest(TestCase):
+    command_module = "open_prices.proofs.management.commands.run_ml_models"
+
+    def test_price_tag_jobs_skip_price_tags_created_during_the_run(self):
+        proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        price_tag_existing = PriceTagFactory(proof=proof)
+
+        def fake_run_and_save_price_tag_detection(image, proof):
+            # simulate the price tag detection creating a new price tag
+            PriceTagFactory(proof=proof)
+
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_detection",
+                side_effect=fake_run_and_save_price_tag_detection,
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_classification_from_id"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_extraction"
+            ) as mock_extraction,
+        ):
+            management.call_command(
+                "run_ml_models", "--apply", "--delay", "0", stdout=io.StringIO()
+            )
+        self.assertEqual(PriceTag.objects.filter(proof=proof).count(), 2)
+        # only the price tag that existed before the run is processed
+        mock_classification.assert_called_once_with(price_tag_existing.id)
+        mock_extraction.assert_called_once_with(price_tag_existing)
+
+    def test_proof_jobs_only_run_the_requested_types(self):
+        proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_detection"
+            ) as mock_detection,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+        ):
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_receipt_extraction",
+                stdout=io.StringIO(),
+            )
+        mock_classification.assert_not_called()
+        mock_detection.assert_not_called()
+        mock_receipt_extraction.assert_called_once_with(None, proof)
+
+    def test_llm_models_skip_proofs_not_ready_for_llm_processing(self):
+        receipt_proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+        )
+        price_tag_proof = ProofFactory(
+            type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+        )
+        price_tag = PriceTagFactory(proof=price_tag_proof)
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_detection"
+            ),
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_classification_from_id"
+            ) as mock_price_tag_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_extraction"
+            ) as mock_price_tag_extraction,
+        ):
+            management.call_command(
+                "run_ml_models", "--apply", "--delay", "0", stdout=io.StringIO()
+            )
+        # our own models still run
+        mock_classification.assert_any_call(None, receipt_proof)
+        mock_price_tag_classification.assert_called_once_with(price_tag.id)
+        # the LLM models are skipped
+        mock_receipt_extraction.assert_not_called()
+        mock_price_tag_extraction.assert_not_called()
+
+    def test_llm_models_limit_not_filled_by_proofs_not_ready_for_llm_processing(
+        self,
+    ):
+        # created in this order: the ones not ready are the newest
+        price_tag = PriceTagFactory(
+            proof=ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
+        )
+        PriceTagFactory(
+            proof=ProofFactory(
+                type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+            )
+        )
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        ProofFactory(type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False)
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_price_tag_extraction"
+            ) as mock_price_tag_extraction,
+        ):
+            # the newest proof / price tag (not ready) doesn't take the only slot
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_receipt_extraction,price_tag_extraction",
+                "--limit",
+                "1",
+                stdout=io.StringIO(),
+            )
+        mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
+        mock_price_tag_extraction.assert_called_once_with(price_tag)
+
+    def test_llm_models_limit_with_duplicate_types(self):
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        # newest
+        ProofFactory(type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False)
+        with unittest.mock.patch(
+            f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+        ) as mock_receipt_extraction:
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_receipt_extraction,proof_receipt_extraction",
+                "--limit",
+                "1",
+                stdout=io.StringIO(),
+            )
+        mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
+
+    def test_proof_jobs_limit_not_filled_by_classified_proofs_not_ready_for_llm_processing(
+        self,
+    ):
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        # newest: already classified, never gets the receipt extraction
+        receipt_proof_not_ready = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+        )
+        ProofPredictionFactory(
+            proof=receipt_proof_not_ready,
+            model_name=proof_classification_model_config.model_name,
+        )
+        with (
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_proof_type_prediction"
+            ) as mock_classification,
+            unittest.mock.patch(
+                f"{self.command_module}.run_and_save_receipt_extraction_prediction"
+            ) as mock_receipt_extraction,
+        ):
+            management.call_command(
+                "run_ml_models",
+                "--apply",
+                "--delay",
+                "0",
+                "--types",
+                "proof_classification,proof_receipt_extraction",
+                "--limit",
+                "1",
+                stdout=io.StringIO(),
+            )
+        mock_classification.assert_called_once_with(None, receipt_proof)
+        mock_receipt_extraction.assert_called_once_with(None, receipt_proof)
+
+
+@override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
+class ProofMLSignalTest(TestCase):
+    def get_queued_tasks(self, **proof_kwargs):
+        with unittest.mock.patch(
+            "open_prices.proofs.models.async_task"
+        ) as mock_async_task:
+            proof = ProofFactory(**proof_kwargs)
+            # an update doesn't run the models again
+            proof.save()
+        for call in mock_async_task.call_args_list:
+            self.assertEqual(call.kwargs["proof"], proof)
+        return [call.args[0].split(".")[-1] for call in mock_async_task.call_args_list]
+
+    def test_price_tag_proof(self):
+        self.assertEqual(
+            self.get_queued_tasks(type=proof_constants.TYPE_PRICE_TAG),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_price_tag_detection",
+            ],
+        )
+
+    def test_receipt_proof(self):
+        self.assertEqual(
+            self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_receipt_extraction_prediction",
+            ],
+        )
+
+    def test_draft_receipt_proof(self):
+        self.assertEqual(
+            self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT, draft=True),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_receipt_anonymization_prediction",
+                "run_and_save_receipt_extraction_prediction",
+            ],
+        )
+
+    def test_receipt_proof_not_ready_for_llm_processing(self):
+        # the LLM models (receipt extraction & anonymization) are skipped
+        self.assertEqual(
+            self.get_queued_tasks(
+                type=proof_constants.TYPE_RECEIPT, ready_for_llm_processing=False
+            ),
+            ["run_and_save_proof_type_prediction"],
+        )
+
+    def test_price_tag_proof_not_ready_for_llm_processing(self):
+        # our own models still run
+        self.assertEqual(
+            self.get_queued_tasks(
+                type=proof_constants.TYPE_PRICE_TAG, ready_for_llm_processing=False
+            ),
+            [
+                "run_and_save_proof_type_prediction",
+                "run_and_save_price_tag_detection",
+            ],
+        )
+
+    @override_settings(ENABLE_ML_PREDICTIONS=False)
+    def test_ml_predictions_disabled(self):
+        self.assertEqual(self.get_queued_tasks(type=proof_constants.TYPE_RECEIPT), [])
+
+
+@override_settings(TESTING=False, ENABLE_ML_PREDICTIONS=True, ENABLE_OCR=False)
+class PriceTagMLSignalTest(TestCase):
+    def get_queued_tasks(self, **proof_kwargs):
+        with unittest.mock.patch(
+            "open_prices.proofs.models.async_task"
+        ) as mock_async_task:
+            PriceTagFactory(
+                proof=ProofFactory(type=proof_constants.TYPE_PRICE_TAG, **proof_kwargs)
+            )
+        return [call.args[0].split(".")[-1] for call in mock_async_task.call_args_list]
+
+    def test_price_tag(self):
+        queued_tasks = self.get_queued_tasks()
+        self.assertIn("run_and_save_price_tag_classification_from_id", queued_tasks)
+        self.assertIn("run_and_save_price_tag_extraction_from_id", queued_tasks)
+
+    def test_price_tag_not_ready_for_llm_processing(self):
+        # the LLM model (extraction) is skipped, the classification still runs
+        queued_tasks = self.get_queued_tasks(ready_for_llm_processing=False)
+        self.assertIn("run_and_save_price_tag_classification_from_id", queued_tasks)
+        self.assertNotIn("run_and_save_price_tag_extraction_from_id", queued_tasks)
+
+    @override_settings(ENABLE_ML_PREDICTIONS=False)
+    def test_ml_predictions_disabled(self):
+        self.assertEqual(self.get_queued_tasks(), [])
+
+
+class FixProofFieldsCommandTest(TestCase):
+    def test_fix_proof_fields(self):
+        # only the proofs without location, but with prices
+        proof_without_location = ProofFactory()
+        PriceFactory(proof_id=proof_without_location.id)
+        Proof.objects.filter(id=proof_without_location.id).update(location=None)
+        ProofFactory()  # without prices
+        with patch.object(
+            Proof, "set_missing_fields_from_prices", autospec=True, return_value=True
+        ) as mock_set_missing_fields:
+            result = management.call_command("fix_proof_fields")
+        self.assertEqual(result, "1 proofs fixed")
+        mock_set_missing_fields.assert_called_once()
+        self.assertEqual(
+            mock_set_missing_fields.call_args.args[0].id, proof_without_location.id
+        )

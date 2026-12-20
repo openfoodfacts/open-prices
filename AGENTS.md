@@ -11,13 +11,13 @@ Welcome to the `open-prices` backend repository! As an AI coding assistant, plea
 
 ## 2. Tech Stack & Architecture
 
-- **Language**: Python 3.11+
+- **Language**: Python 3.12+
 - **Framework**: Django 5.2 + Django REST Framework (DRF)
 - **Database**: PostgreSQL (via `psycopg2`)
 - **Package Manager**: [uv](https://github.com/astral-sh/uv)
 - **Task Queue**: Django Q2 (for async ML jobs)
 - **Linting & Formatting**: Ruff, mypy
-- **Testing**: Django's native test runner (`manage.py test`) / pytest
+- **Testing**: Django's native test runner (`manage.py test`)
 
 ## 3. Strict Boundary Rules ("Never Touch")
 
@@ -37,6 +37,7 @@ from rest_framework import viewsets
 from django.db.models import QuerySet
 from .models import Price
 from .serializers import PriceSerializer
+
 
 class PriceViewSet(viewsets.ModelViewSet):
     queryset: QuerySet[Price] = Price.objects.all()
@@ -71,6 +72,9 @@ class PriceViewSet(viewsets.ModelViewSet):
   - `fix: [description]` for bug fixes (triggers Patch release).
   - `chore: [description]` for dependency updates or routine tasks.
   - `docs: [description]` for documentation changes (does **not** trigger a version bump).
+- **PR Title**: Same convention as commits, with a scope (e.g. `fix(Prices): API: …`): it becomes the commit message on `main`.
+- **PR Scope**: One topic per PR, keep it small.
+- **PR Description**: Use `.github/pull_request_template.md`, keeping all its sections and checkbox items (don't remove or reword them) and ticking only the ones that apply (with `gh pr create`, fill in a copy and pass it with `--body-file`: `--body` and `--fill` skip the template).
 - **Linting**: The project uses `pre-commit` hooks (Ruff only). Ensure your code passes Ruff formatting (`uv run ruff check . --fix && uv run ruff format .`). mypy is **not** part of pre-commit and must be run separately: `uv run mypy .`.
 
 ## 7. Common Commands (uv / Make)
@@ -82,5 +86,6 @@ class PriceViewSet(viewsets.ModelViewSet):
 - **Linting**: `uv run pre-commit run --all-files`
 - **Tests**: `uv run --env-file .env python manage.py test` (or `make django-tests` via Docker)
 - **Migrations**: `make makemigrations` / `make migrate-db`
+- **Scheduled commands**: management commands scheduled with Django Q, defined in `open_prices/common/scheduled_commands.py`, synced with `make sync-scheduled-commands` (run at each deploy)
 - **Run CLI tasks**: `make cli args='<management_command>'` (e.g., `make cli args='run_ml_models'`)
 - **Docker**: `make up` (start all), `make down` (stop all), `make log` (tail logs)

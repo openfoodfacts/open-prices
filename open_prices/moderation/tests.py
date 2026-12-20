@@ -1,7 +1,9 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
 
@@ -57,22 +59,6 @@ class FlagModelSaveTest(TestCase):
         self.assertEqual(flag.owner, "tester")
         self.assertEqual(flag.source, "unit-test")
         self.assertEqual(self.price.flags.count(), 1)
-        # Using price.flags.create()
-        flag = self.price.flags.create(
-            reason=FlagReason.OTHER,
-            comment="This price is weird",
-            owner="tester",
-            source="unit-test",
-        )
-        self.assertEqual(Flag.objects.count(), 2)
-        self.assertEqual(flag.content_type, ContentType.objects.get_for_model(Price))
-        self.assertEqual(flag.object_id, self.price.id)
-        self.assertEqual(flag.reason, FlagReason.OTHER)
-        self.assertEqual(flag.comment, "This price is weird")
-        self.assertEqual(flag.status, FlagStatus.OPEN)  # default
-        self.assertEqual(flag.owner, "tester")
-        self.assertEqual(flag.source, "unit-test")
-        self.assertEqual(self.price.flags.count(), 2)
 
     def test_create_flag_proof(self):
         # Using Flag.objects.create()
@@ -93,22 +79,6 @@ class FlagModelSaveTest(TestCase):
         self.assertEqual(flag.owner, "tester")
         self.assertEqual(flag.source, "unit-test")
         self.assertEqual(self.proof.flags.count(), 1)
-        # Using proof.flags.create()
-        flag = self.proof.flags.create(
-            reason=FlagReason.OTHER,
-            comment="This proof is weird",
-            owner="tester",
-            source="unit-test",
-        )
-        self.assertEqual(Flag.objects.count(), 2)
-        self.assertEqual(flag.content_type, ContentType.objects.get_for_model(Proof))
-        self.assertEqual(flag.object_id, self.proof.id)
-        self.assertEqual(flag.reason, FlagReason.OTHER)
-        self.assertEqual(flag.comment, "This proof is weird")
-        self.assertEqual(flag.status, FlagStatus.OPEN)  # default
-        self.assertEqual(flag.owner, "tester")
-        self.assertEqual(flag.source, "unit-test")
-        self.assertEqual(self.proof.flags.count(), 2)
 
     def test_restrict_flag_to_some_models(self):
         # Using Flag.objects.create() on unsupported model
@@ -120,14 +90,8 @@ class FlagModelSaveTest(TestCase):
                 owner="tester",
                 source="unit-test",
             )
-        # Using model.flags.create() on unsupported model
-        with self.assertRaises(AttributeError):
-            self.product.flags.create(
-                reason=FlagReason.OTHER,
-                comment="This product is weird",
-                owner="tester",
-                source="unit-test",
-            )
+        # Using model.flags on unsupported model
+        self.assertFalse(hasattr(self.product, "flags"))
 
 
 class FlagModelQuerySetTest(TestCase):
@@ -172,6 +136,24 @@ class FlagModelQuerySetTest(TestCase):
         self.assertEqual(flag_price_proof_qs.count(), 2)
         self.assertIn(self.flag_price, flag_price_proof_qs)
         self.assertIn(self.flag_proof, flag_price_proof_qs)
+
+    def test_filter_by_content_object(self):
+        flag_price_qs = Flag.objects.filter_by_content_object(self.price)
+        self.assertEqual(flag_price_qs.count(), 1)
+        self.assertEqual(flag_price_qs.first(), self.flag_price)
+        flag_proof_qs = Flag.objects.filter_by_content_object(self.proof)
+        self.assertEqual(flag_proof_qs.count(), 1)
+        self.assertEqual(flag_proof_qs.first(), self.flag_proof)
+
+    def test_close(self):
+        self.assertEqual(Flag.objects.filter(status=FlagStatus.OPEN).count(), 2)
+        self.assertEqual(Flag.objects.filter_by_content_object(self.price).close(), 1)
+        self.flag_price.refresh_from_db()
+        self.assertEqual(self.flag_price.status, FlagStatus.CLOSED)
+        self.flag_proof.refresh_from_db()
+        self.assertEqual(self.flag_proof.status, FlagStatus.OPEN)
+        # already closed: no-op
+        self.assertEqual(Flag.objects.filter_by_content_object(self.price).close(), 0)
 
 
 class FlagModelPropertyTest(TestCase):
@@ -236,14 +218,14 @@ class ModerationRulesTest(TestCase):
     def test_cleanup_products_with_long_barcodes(self):
         self.assertEqual(Product.objects.count(), 3)
         self.assertEqual(Price.objects.count(), 5)
-        cleanup_products_with_long_barcodes()
+        self.assertEqual(cleanup_products_with_long_barcodes(), (1, 1))
         self.assertEqual(Product.objects.count(), 2)  # 1 product deleted
         self.assertEqual(Price.objects.count(), 4)  # 1 price deleted
 
     def test_cleanup_products_with_invalid_barcodes(self):
         self.assertEqual(Product.objects.count(), 3)
         self.assertEqual(Price.objects.count(), 5)
-        cleanup_products_with_invalid_barcodes()
+        self.assertEqual(cleanup_products_with_invalid_barcodes(), (1, 2))
         self.assertEqual(Product.objects.count(), 2)  # 1 product deleted
         self.assertEqual(Price.objects.count(), 3)  # 2 prices deleted
 
@@ -282,7 +264,7 @@ class TestCreateFlagsFromPriceOutliers(TestCase):
 
     def test_create_flags_from_price_outliers(self):
         self.assertEqual(Flag.objects.count(), 0)
-        create_flags_from_price_outliers()
+        self.assertEqual(create_flags_from_price_outliers(), 1)
         flags = list(Flag.objects.all())
         self.assertEqual(len(flags), 1)
         flag = flags[0]
@@ -290,4 +272,41 @@ class TestCreateFlagsFromPriceOutliers(TestCase):
         self.assertEqual(flag.reason, "WRONG_PRICE_VALUE")
         self.assertEqual(
             flag.comment, "Price is higher than 3 * median (price: 19.000, median: 6.0)"
+        )
+
+
+class ModerationCommandsTest(TestCase):
+    def test_create_flags_from_price_outliers(self):
+        with (
+            patch(
+                "open_prices.moderation.management.commands.create_flags_from_price_outliers.create_flags_from_price_outliers",
+                return_value=2,
+            ) as mock_create_flags,
+            patch.object(
+                PriceStatistics5y, "refresh_materialized_view"
+            ) as mock_refresh_view,
+        ):
+            result = call_command("create_flags_from_price_outliers")
+        mock_create_flags.assert_called_once_with()
+        self.assertEqual(result, "2 flags created, materialized view refreshed")
+        mock_refresh_view.assert_called_once_with()
+
+    def test_cleanup_product_barcodes(self):
+        with (
+            patch(
+                "open_prices.moderation.rules.cleanup_products_with_long_barcodes",
+                return_value=(1, 2),
+            ) as mock_long,
+            patch(
+                "open_prices.moderation.rules.cleanup_products_with_invalid_barcodes",
+                return_value=(3, 4),
+            ) as mock_invalid,
+        ):
+            result = call_command("cleanup_product_barcodes")
+        mock_long.assert_called_once_with()
+        mock_invalid.assert_called_once_with()
+        self.assertEqual(
+            result,
+            "Long barcodes: 1 products & 2 prices deleted. "
+            "Invalid barcodes: 3 products & 4 prices deleted",
         )

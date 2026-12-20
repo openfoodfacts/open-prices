@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 from django.urls import reverse
+from freezegun import freeze_time
 
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
@@ -40,6 +41,7 @@ LOCATION_OSM_NODE_652825274 = {
     "osm_type": location_constants.OSM_TYPE_NODE,
     "osm_name": "Monoprix",
     "osm_address_country": "France",
+    "osm_address_country_code": "FR",
     "osm_lat": "45.1805534",
     "osm_lon": "5.7153387",
 }
@@ -135,6 +137,36 @@ class PriceListOrderApiTest(TestCase):
         self.assertEqual(response.data["total"], 3)
         self.assertEqual(response.data["items"][0]["price"], 50)
         self.assertEqual(response.data["items"][0]["id"], self.price_3.id)
+
+
+class PriceListOrderByProductApiTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.url = reverse("api:prices-list")
+        cls.price_1 = PriceFactory(product_code="8001505005707")
+        cls.price_2 = PriceFactory(product_code="8850187002197")
+        cls.price_3 = PriceFactory(product_code="3017620422003")
+        cls.price_4 = PriceFactory(product_code="8001505005707")
+        # set after the prices: their creation updates the product counts
+        Product.objects.filter(code="8001505005707").update(proof_count=1)
+        Product.objects.filter(code="8850187002197").update(proof_count=5)
+        Product.objects.filter(code="3017620422003").update(proof_count=1)
+
+    def test_price_list_order_by_product_proof_count(self):
+        url = self.url + "?order_by=-product__proof_count"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 4)
+        self.assertEqual(response.data["items"][0]["id"], self.price_2.id)
+        self.assertEqual(response.data["items"][0]["product"]["proof_count"], 5)
+
+    def test_price_list_order_by_product_proof_count_and_product_id(self):
+        # prices of products with the same proof_count are grouped by product
+        url = self.url + "?order_by=-product__proof_count,product_id"
+        response = self.client.get(url)
+        self.assertEqual(
+            [price["product_code"] for price in response.data["items"]],
+            ["8850187002197", "8001505005707", "8001505005707", "3017620422003"],
+        )
 
 
 class PriceListFilterApiTest(TestCase):
@@ -315,6 +347,22 @@ class PriceListFilterApiTest(TestCase):
         url = self.url + "?product__categories_tags__overlap=en:breakfasts,en:rices"
         response = self.client.get(url)
         self.assertEqual(response.data["total"], 1 + 1)
+        # product__brands_tags__contains
+        url = self.url + "?product__brands_tags__contains=rigoni-di-asiago"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["items"][0]["product_code"], "8001505005707")
+        url = self.url + "?product__brands_tags__contains=unknown-brand"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 0)
+        # product__labels_tags__contains (vs labels_tags__contains: category prices)
+        url = self.url + "?product__labels_tags__contains=en:organic"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["items"][0]["product_code"], "8001505005707")
+        url = self.url + "?product__labels_tags__contains=unknown-label"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 0)
 
     def test_price_list_filter_by_tags(self):
         self.assertEqual(Price.objects.count(), 5)
@@ -410,6 +458,24 @@ class PriceListFilterApiTest(TestCase):
         url = self.url + f"?location__type={location_constants.TYPE_ONLINE}"
         response = self.client.get(url)
         self.assertEqual(response.data["total"], 1)
+        # location__osm_name__like
+        url = self.url + "?location__osm_name__like=monop"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 1)
+        # location__osm_name__contains: removed (__contains is for arrays), ignored
+        url = self.url + "?location__osm_name__contains=monop"
+        response = self.client.get(url)
+        self.assertEqual(
+            response.data["total"], self.client.get(self.url).data["total"]
+        )
+        # location__osm_address_country_code
+        for country_code in ["FR", "fr"]:
+            url = self.url + f"?location__osm_address_country_code={country_code}"
+            response = self.client.get(url)
+            self.assertEqual(response.data["total"], 1)
+        url = self.url + "?location__osm_address_country_code=CH"
+        response = self.client.get(url)
+        self.assertEqual(response.data["total"], 0)
 
     def test_price_list_filter_by_proof(self):
         self.assertEqual(Price.objects.count(), 5)
@@ -878,6 +944,24 @@ class PriceCreateApiTest(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
 
+    def test_price_create_with_proof_dated_tomorrow(self):
+        with freeze_time("2025-01-01"):
+            proof = ProofFactory(
+                type=proof_constants.TYPE_PRICE_TAG,
+                owner=self.user_session.user.user_id,
+                location_osm_id=self.location_osm.osm_id,
+                location_osm_type=self.location_osm.osm_type,
+                currency="EUR",
+                date="2025-01-02",
+            )
+            response = self.client.post(
+                self.url,
+                {**self.data, "proof_id": proof.id, "date": "2025-01-02"},
+                headers={"Authorization": f"Bearer {self.user_session.token}"},
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["date"], "2025-01-02")
+
     def test_price_create_with_location_id(self):
         # with location_id, location_osm_id & location_osm_type: OK
         response = self.client.post(
@@ -1309,7 +1393,7 @@ class PriceFlagApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_price_flag_ok_if_authenticated(self):
+    def test_price_flag_ok_if_owner(self):
         response = self.client.post(
             self.url,
             {
@@ -1325,3 +1409,33 @@ class PriceFlagApiTest(TestCase):
         self.assertEqual(response.data["comment"], "This price is spam")
         self.assertEqual(response.data["status"], FlagStatus.OPEN)
         self.assertEqual(response.data["owner"], self.user_session_1.user.user_id)
+
+    def test_price_flag_ok_if_moderator(self):
+        # set user as moderator
+        self.user_session_2.user.is_moderator = True
+        self.user_session_2.user.save()
+        # authenticated as moderator
+        response = self.client.post(
+            self.url,
+            {
+                "reason": FlagReason.OTHER,
+                "comment": "This price is spam",
+            },
+            headers={"Authorization": f"Bearer {self.user_session_2.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["object_id"], self.price.id)
+        self.assertEqual(response.data["owner"], self.user_session_2.user.user_id)
+
+    def test_price_flag_ok_if_not_owner_nor_moderator(self):
+        response = self.client.post(
+            self.url,
+            {
+                "reason": FlagReason.OTHER,
+                "comment": "This price is spam",
+            },
+            headers={"Authorization": f"Bearer {self.user_session_2.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["object_id"], self.price.id)
+        self.assertEqual(response.data["owner"], self.user_session_2.user.user_id)

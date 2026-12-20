@@ -172,6 +172,7 @@ class ProofAdmin(admin.ModelAdmin):
     list_filter = ("type", ProofDraftFilter)
     readonly_fields = (
         "image_md5_hash",
+        "ready_for_llm_processing",
         *Proof.COUNT_FIELDS,
         "tags",
         "created",
@@ -198,7 +199,7 @@ class ProofAdmin(admin.ModelAdmin):
     def location_with_link(self, proof):
         if proof.location:
             url = reverse("admin:locations_location_change", args=[proof.location_id])
-            return format_html(f'<a href="{url}">{proof.location}</a>')
+            return format_html('<a href="{}">{}</a>', url, proof.location)
 
     location_with_link.short_description = Proof._meta.get_field(
         "location"

@@ -59,6 +59,19 @@ class TestRunAndSaveReceiptAnonymizationPrediction(TestCase):
             )
         assert mock_anonymize_receipt.called is False
 
+    @patch("open_prices.proofs.ml.receipt_anonymization.anonymize_receipt")
+    def test_proof_not_ready_for_llm_processing(self, mock_anonymize_receipt):
+        proof = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            draft=True,
+            ready_for_llm_processing=False,
+        )
+        result = run_and_save_receipt_anonymization_prediction(
+            image=self.image, proof=proof
+        )
+        self.assertIsNone(result)
+        self.assertFalse(mock_anonymize_receipt.called)
+
     @patch(
         "open_prices.proofs.ml.receipt_anonymization.anonymize_receipt",
     )

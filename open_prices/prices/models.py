@@ -1,6 +1,5 @@
 import decimal
 
-from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import MinValueValidator, ValidationError
 from django.db import connection, models
@@ -21,6 +20,7 @@ from open_prices.common import (
 )
 from open_prices.locations import constants as location_constants
 from open_prices.locations.models import Location
+from open_prices.moderation.models import Flag
 from open_prices.prices import constants as price_constants
 from open_prices.prices import validators as price_validators
 from open_prices.products.models import Product
@@ -43,10 +43,10 @@ class PriceQuerySet(models.QuerySet):
         return self.filter(type=price_constants.TYPE_CATEGORY)
 
     def has_kind_community(self):
-        return self.prefetch_related("proof").exclude(proof__owner_consumption=True)
+        return self.exclude(proof__owner_consumption=True)
 
     def has_kind_consumption(self):
-        return self.prefetch_related("proof").filter(
+        return self.filter(
             proof__type__in=proof_constants.TYPE_GROUP_CONSUMPTION_LIST,
             proof__owner_consumption=True,
         )
@@ -113,9 +113,11 @@ class PriceQuerySet(models.QuerySet):
         Return prices that are in the given challenge, based on:
         - the price creation date
         - the price category tag or product categories tags (if the challenge has categories)
+        - the price labels tags or product labels tags (if the challenge has labels)
+        - the product brands tags (if the challenge has brands)
         - the price location (if the challenge has locations)
         """
-        queryset = self.select_related("product").filter(
+        queryset = self.filter(
             created__gte=challenge.start_date_with_time,
             created__lte=challenge.end_date_with_time,
         )
@@ -129,6 +131,22 @@ class PriceQuerySet(models.QuerySet):
                     type=price_constants.TYPE_PRODUCT,
                     product__categories_tags__overlap=challenge.categories,
                 )
+            )
+        if challenge.labels:
+            queryset = queryset.filter(
+                Q(
+                    type=price_constants.TYPE_CATEGORY,
+                    labels_tags__overlap=challenge.labels_full,
+                )
+                | Q(
+                    type=price_constants.TYPE_PRODUCT,
+                    product__labels_tags__overlap=challenge.labels,
+                )
+            )
+        if challenge.brands:
+            queryset = queryset.filter(
+                type=price_constants.TYPE_PRODUCT,
+                product__brands_tags__overlap=challenge.brands,
             )
         if challenge.locations.exists():
             queryset = queryset.filter(location_id__in=challenge.location_id_list())
@@ -265,7 +283,6 @@ class Price(models.Model):
     source = models.CharField(blank=True, null=True)
 
     tags = ArrayField(base_field=models.CharField(), blank=True, default=list)
-    flags = GenericRelation("moderation.Flag", related_query_name="price")
 
     # If this price is a duplicate of another price, we store the reference
     duplicate_of = models.ForeignKey(
@@ -293,6 +310,15 @@ class Price(models.Model):
         db_table = "prices"
         verbose_name = "Price"
         verbose_name_plural = "Prices"
+        indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - id (primary key), owner (db_index=True)
+            # - product, location, proof, duplicate_of (foreign keys)
+            # product_code filter (most used filter, e.g. by mobile apps)
+            models.Index(fields=["product_code"], name="prices_product_code_idx"),
+            models.Index(fields=["category_tag"], name="prices_category_tag_idx"),
+            models.Index(fields=["location_osm_id"], name="prices_location_osm_id_idx"),
+        ]
 
     def normalize_product_code(self):
         """
@@ -358,11 +384,14 @@ class Price(models.Model):
         """
         - Update category_tag to the current canonical taxonomy id, in case
           it was renamed upstream since the price was created (see #1338)
+        Returns the number of prices updated
         """
-        for price in cls.objects.has_type_category():
-            price.update_category_tag()
+        return sum(
+            price.update_category_tag() for price in cls.objects.has_type_category()
+        )
 
-    def update_category_tag(self):
+    def update_category_tag(self) -> bool:
+        """Returns True if the category_tag was updated"""
         normalized_category_tag = openfoodfacts.normalize_taxonomized_tags(
             "category", [self.category_tag]
         )[0]
@@ -370,6 +399,8 @@ class Price(models.Model):
             self.category_tag = normalized_category_tag
             self._change_reason = "Price.update_category_tag() method"
             self.save(update_fields=["category_tag"])
+            return True
+        return False
 
     def set_tag(self, tag: str, save: bool = True):
         if tag not in self.tags:
@@ -425,10 +456,33 @@ class Price(models.Model):
                 and bool(set(self.product.categories_tags) & set(challenge.categories))
             )
         )
+        labels_match = (
+            not challenge.labels
+            or (
+                self.type == price_constants.TYPE_CATEGORY
+                and bool(set(self.labels_tags or []) & set(challenge.labels_full))
+            )
+            or (
+                self.type == price_constants.TYPE_PRODUCT
+                and self.product
+                and bool(set(self.product.labels_tags or []) & set(challenge.labels))
+            )
+        )
+        brands_match = not challenge.brands or (
+            self.type == price_constants.TYPE_PRODUCT
+            and self.product
+            and bool(set(self.product.brands_tags or []) & set(challenge.brands))
+        )
         locations_match = not challenge.locations.exists() or (
             self.location_id and self.location_id in challenge.location_id_list()
         )
-        return dates_match and categories_match and locations_match
+        return (
+            dates_match
+            and categories_match
+            and labels_match
+            and brands_match
+            and locations_match
+        )
 
     def set_is_duplicate_of(self):
         """Look for duplicate prices and set the duplicate_of field
@@ -440,6 +494,9 @@ class Price(models.Model):
           without discount), product code/category tag, labels tags, and
           origins tags
         - it was created later than the other price (we keep the first one)
+
+        Otherwise duplicate_of is reset, so that a price that was edited
+        and no longer matches is not flagged as a duplicate anymore.
         """
         # Look for possible duplicates
         possible_duplicates = (
@@ -471,9 +528,16 @@ class Price(models.Model):
         if duplicate is not None and duplicate.created < self.created:
             # Set the duplicate_of field to the first found duplicate
             self.duplicate_of = duplicate
+        else:
+            self.duplicate_of = None
 
     def get_history_list(self):
         return history.build_instance_history_list(self)
+
+    @property
+    def flags(self):
+        # not a GenericRelation: flags must be kept when the price is deleted
+        return Flag.objects.filter_by_content_object(self)
 
 
 @receiver(signals.post_save, sender=Price)
@@ -517,6 +581,14 @@ def price_pre_delete_update_price_tag(sender, instance, **kwargs):
         status=None,
         # price_id=None,  # will be done in the CASCADE
     )
+
+
+@receiver(signals.pre_delete, sender=Price)
+def price_pre_delete_close_flags(sender, instance, **kwargs):
+    """
+    Keep the flags (moderation history), but close the open ones
+    """
+    instance.flags.close()
 
 
 @receiver(signals.post_delete, sender=Price)

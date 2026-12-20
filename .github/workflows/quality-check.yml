@@ -19,14 +19,14 @@ jobs:
     strategy:
       matrix:
         python-version:
-          - "3.11"
+          - "3.12"
 
     steps:
       #----------------------------------------------
       #       check-out repo
       #----------------------------------------------
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
 
       #----------------------------------------------
       # Launch checks and tests
@@ -44,3 +44,6 @@ jobs:
         run: |
           make create_external_networks
           make tests
+
+      - name: Check OpenAPI schema
+        run: make api-schema-check

@@ -2,7 +2,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from rest_framework import filters, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticatedOrReadOnly
+from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -40,7 +40,14 @@ class PriceViewSet(
     serializer_class = PriceFullSerializer  # see get_serializer_class
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_class = PriceFilter
-    ordering_fields = ["id", "price", "date", "created"]
+    ordering_fields = [
+        "id",
+        "price",
+        "date",
+        "created",
+        "product_id",
+        "product__proof_count",
+    ]
     ordering = ["id"]
 
     def get_authenticators(self):
@@ -97,7 +104,7 @@ class PriceViewSet(
     @extend_schema(
         request=FlagCreateSerializer, responses=FlagSerializer, tags=["moderation"]
     )
-    @action(detail=True, methods=["POST"])
+    @action(detail=True, methods=["POST"], permission_classes=[IsAuthenticated])
     def flag(self, request: Request, pk=None) -> Response:
         price = self.get_object()
         serializer = FlagCreateSerializer(data=request.data)
