@@ -278,6 +278,7 @@ class Location(models.Model):
             # - id (primary key)
             # (the unique constraints above are also indexes)
             models.Index(fields=["price_count"], name="locations_price_count_idx"),
+            models.Index(fields=["created"], name="locations_created_idx"),
         ]
         verbose_name = "Location"
         verbose_name_plural = "Locations"
