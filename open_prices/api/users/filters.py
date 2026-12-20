@@ -13,4 +13,7 @@ class UserFilter(django_filters.FilterSet):
 
     class Meta:
         model = User
-        fields = ["price_count"]
+        fields = {
+            "price_count": ["exact"],
+            "created": ["gte", "lte"],
+        }
