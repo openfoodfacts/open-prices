@@ -1,3 +1,5 @@
+import datetime
+
 from django.test import TestCase
 from django.urls import reverse
 
@@ -78,9 +80,9 @@ class UserListFilterApiTest(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.url = reverse("api:users-list")
-        UserFactory(price_count=15)
-        UserFactory(price_count=0)
-        UserFactory(price_count=50)
+        cls.user_1 = UserFactory(price_count=15)
+        cls.user_2 = UserFactory(price_count=0)
+        cls.user_3 = UserFactory(price_count=50)
 
     def test_user_list_filter_by_price_count(self):
         # exact price_count
@@ -97,6 +99,27 @@ class UserListFilterApiTest(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.data["total"], 1)
         self.assertEqual(response.data["items"][0]["price_count"], 15)
+
+    def test_user_list_filter_by_created(self):
+        User.objects.filter(user_id=self.user_1.user_id).update(
+            created=datetime.datetime(2024, 1, 1, tzinfo=datetime.UTC)
+        )
+        for created in ["2025-01-01", "2025-01-01T00:00:00Z"]:
+            with self.subTest(created=created):
+                # created__gte (only users with prices)
+                url = self.url + f"?created__gte={created}"
+                response = self.client.get(url)
+                self.assertEqual(response.data["total"], 1)
+                self.assertEqual(
+                    response.data["items"][0]["user_id"], self.user_3.user_id
+                )
+                # created__lte
+                url = self.url + f"?created__lte={created}"
+                response = self.client.get(url)
+                self.assertEqual(response.data["total"], 1)
+                self.assertEqual(
+                    response.data["items"][0]["user_id"], self.user_1.user_id
+                )
 
 
 class UserDetailApiTest(TestCase):
