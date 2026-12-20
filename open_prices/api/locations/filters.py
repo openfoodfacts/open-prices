@@ -62,4 +62,5 @@ class LocationFilter(django_filters.FilterSet):
             "osm_tag_value": ["exact"],
             "osm_brand": ["exact"],
             "price_count": ["exact"],
+            "created": ["gte", "lte"],
         }
