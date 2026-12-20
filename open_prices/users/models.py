@@ -251,6 +251,7 @@ class User(models.Model):
             # not listed here: the indexes Django creates from the fields
             # - user_id (primary key)
             models.Index(fields=["price_count"], name="users_price_count_idx"),
+            models.Index(fields=["created"], name="users_created_idx"),
         ]
 
     @classmethod

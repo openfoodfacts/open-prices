@@ -318,6 +318,7 @@ class Price(models.Model):
             models.Index(fields=["product_code"], name="prices_product_code_idx"),
             models.Index(fields=["category_tag"], name="prices_category_tag_idx"),
             models.Index(fields=["location_osm_id"], name="prices_location_osm_id_idx"),
+            models.Index(fields=["created"], name="prices_created_idx"),
         ]
 
     def normalize_product_code(self):
