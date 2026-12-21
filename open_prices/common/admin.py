@@ -13,6 +13,7 @@ from django_q.admin import ScheduleAdmin
 from django_q.models import Schedule
 from django_q.tasks import async_task
 
+from open_prices.common.models import Cache
 from open_prices.common.scheduled_commands import COMMAND_FUNC
 
 
@@ -29,6 +30,17 @@ class ReadOnlyAdminMixin:
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(Cache)
+class CacheAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
+    list_display = ("cache_key", "expires")
+    search_fields = ("cache_key",)
+    fields = ("cache_key", "value", "expires")
+
+    def has_delete_permission(self, request, obj=None):
+        # delete an entry to force its refresh
+        return True
 
 
 # project commands that can't be launched from the admin
