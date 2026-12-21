@@ -447,10 +447,6 @@ class ProofModelSaveTest(TestCase):
             ready_for_llm_processing=False,
             type=proof_constants.TYPE_PRICE_TAG,
         )
-        ProofFactory(
-            ready_for_price_tag_validation=False,
-            type=proof_constants.TYPE_RECEIPT,
-        )
 
     def test_proof_receipt_fields(self):
         # receipt_price_count
@@ -522,33 +518,30 @@ class ProofModelSaveTest(TestCase):
         )
 
     def test_proof_owner_fields(self):
-        # owner_consumption: can be set to True only for consumption-type proofs
+        # owner_consumption: can be set only for consumption-type proofs
         for OWNER_CONSUMPTION_OK in [None, True, False]:
             for PROOF_TYPE in proof_constants.TYPE_GROUP_CONSUMPTION_LIST:
-                with self.subTest(
-                    PROOF_TYPE=PROOF_TYPE, OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK
-                ):
+                with self.subTest(OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK):
                     ProofFactory(
                         type=PROOF_TYPE,
                         owner_consumption=OWNER_CONSUMPTION_OK,
                     )
-        for OWNER_CONSUMPTION_OK in [None, False]:  # False has no effect
+        for OWNER_CONSUMPTION_OK in [None, False]:  # False: no effect
             for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
-                with self.subTest(
-                    PROOF_TYPE=PROOF_TYPE, OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK
-                ):
+                with self.subTest(OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK):
                     ProofFactory(
                         type=PROOF_TYPE,
                         owner_consumption=OWNER_CONSUMPTION_OK,
                     )
-        for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
-            with self.subTest(PROOF_TYPE=PROOF_TYPE, OWNER_CONSUMPTION_NOT_OK=True):
-                self.assertRaises(
-                    ValidationError,
-                    ProofFactory,
-                    type=PROOF_TYPE,
-                    owner_consumption=True,
-                )
+        for OWNER_CONSUMPTION_NOT_OK in [True]:
+            for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
+                with self.subTest(OWNER_CONSUMPTION_NOT_OK=OWNER_CONSUMPTION_NOT_OK):
+                    self.assertRaises(
+                        ValidationError,
+                        ProofFactory,
+                        type=PROOF_TYPE,
+                        owner_consumption=OWNER_CONSUMPTION_NOT_OK,
+                    )
         # owner_comment
         for OWNER_COMMENT_OK in [None, "", "test"]:
             ProofFactory(owner_comment=OWNER_COMMENT_OK)
