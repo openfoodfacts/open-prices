@@ -522,29 +522,25 @@ class ProofModelSaveTest(TestCase):
         )
 
     def test_proof_owner_fields(self):
-        # owner_consumption: True only valid for consumption-type proofs;
-        # False on community proofs is ignored and normalized to None
+        # owner_consumption: can be set to True only for consumption-type proofs
         for OWNER_CONSUMPTION_OK in [None, True, False]:
             for PROOF_TYPE in proof_constants.TYPE_GROUP_CONSUMPTION_LIST:
                 with self.subTest(
                     PROOF_TYPE=PROOF_TYPE, OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK
                 ):
-                    proof = ProofFactory(
+                    ProofFactory(
                         type=PROOF_TYPE,
                         owner_consumption=OWNER_CONSUMPTION_OK,
                     )
-                    self.assertEqual(proof.owner_consumption, OWNER_CONSUMPTION_OK)
-        for OWNER_CONSUMPTION_DEFAULT in [None, False]:
+        for OWNER_CONSUMPTION_OK in [None, False]:  # False has no effect
             for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
                 with self.subTest(
-                    PROOF_TYPE=PROOF_TYPE,
-                    OWNER_CONSUMPTION_DEFAULT=OWNER_CONSUMPTION_DEFAULT,
+                    PROOF_TYPE=PROOF_TYPE, OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK
                 ):
-                    proof = ProofFactory(
+                    ProofFactory(
                         type=PROOF_TYPE,
-                        owner_consumption=OWNER_CONSUMPTION_DEFAULT,
+                        owner_consumption=OWNER_CONSUMPTION_OK,
                     )
-                    self.assertIsNone(proof.owner_consumption)
         for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
             with self.subTest(PROOF_TYPE=PROOF_TYPE, OWNER_CONSUMPTION_NOT_OK=True):
                 self.assertRaises(

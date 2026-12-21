@@ -1,13 +1,9 @@
-from collections.abc import Mapping
-from typing import Any
-
 from rest_framework import serializers
 
 from open_prices.api.locations.serializers import LocationSerializer
 from open_prices.common import history
 from open_prices.locations.models import Location
 from open_prices.prices.models import Price
-from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.models import (
     PriceTag,
     PriceTagPrediction,
@@ -15,76 +11,6 @@ from open_prices.proofs.models import (
     ProofPrediction,
     ReceiptItem,
 )
-from open_prices.proofs.validators import PROOF_TYPE_FIELD_RULES
-
-PROOF_TYPE_FIELD_EXTRA_KWARGS: dict[str, dict[str, str]] = {
-    "owner_consumption": {
-        "help_text": (
-            "Only applies to RECEIPT and GDPR_REQUEST proofs. Passing false on other "
-            "proof types has no effect and is ignored; passing true returns a "
-            "validation error."
-        ),
-    },
-    "ready_for_price_tag_validation": {
-        "help_text": (
-            "Only applies to PRICE_TAG proofs when ready_for_llm_processing is true. "
-            "Passing false on other proof types has no effect and is ignored; passing "
-            "true returns a validation error."
-        ),
-    },
-    "receipt_price_count": {
-        "help_text": (
-            "Receipt's number of prices (user input). Only applies to RECEIPT proofs."
-        ),
-    },
-    "receipt_price_total": {
-        "help_text": (
-            "Receipt's total amount (user input). Only applies to RECEIPT proofs."
-        ),
-    },
-    "receipt_online_delivery_costs": {
-        "help_text": (
-            "Receipt's online delivery costs (user input). Only applies to RECEIPT "
-            "proofs."
-        ),
-    },
-}
-
-
-class BaseProofWriteSerializer(serializers.ModelSerializer):
-    """Add proof-type compatibility hints when malformed values fail field parsing."""
-
-    def _get_effective_proof_type(self, data: Any) -> str | None:
-        raw_type = data.get("type") if isinstance(data, Mapping) else None
-        if raw_type not in (None, ""):
-            return str(raw_type)
-        if isinstance(self.instance, Proof):
-            return self.instance.type
-        return None
-
-    def to_internal_value(self, data: Any) -> Any:
-        try:
-            return super().to_internal_value(data)
-        except serializers.ValidationError as exc:
-            if not isinstance(exc.detail, dict):
-                raise
-            effective_type = self._get_effective_proof_type(data)
-            if effective_type not in proof_constants.TYPE_LIST:
-                raise
-            detail = dict(exc.detail)
-            updated = False
-            for field_name, rule in PROOF_TYPE_FIELD_RULES.items():
-                allowed_types, compatibility_msg = rule
-                if field_name in detail and effective_type not in allowed_types:
-                    field_errors = list(detail[field_name])
-                    field_errors.append(
-                        serializers.ErrorDetail(compatibility_msg, code="invalid")
-                    )
-                    detail[field_name] = field_errors
-                    updated = True
-            if updated:
-                raise serializers.ValidationError(detail) from exc
-            raise
 
 
 class ProofPredictionSerializer(serializers.ModelSerializer):
@@ -138,7 +64,6 @@ class ProofUploadSerializer(serializers.ModelSerializer):
     class Meta:
         model = Proof
         fields = ["file"] + Proof.CREATE_FIELDS
-        extra_kwargs = PROOF_TYPE_FIELD_EXTRA_KWARGS
 
 
 class ProofDraftUploadSerializer(serializers.ModelSerializer):
@@ -177,7 +102,7 @@ class DraftProofAnonymizeRequestSerializer(serializers.Serializer):
         return value
 
 
-class ProofCreateSerializer(BaseProofWriteSerializer):
+class ProofCreateSerializer(serializers.ModelSerializer):
     location_id = serializers.PrimaryKeyRelatedField(
         queryset=Location.objects.all(), source="location", required=False
     )
@@ -185,10 +110,9 @@ class ProofCreateSerializer(BaseProofWriteSerializer):
     class Meta:
         model = Proof
         fields = Proof.FILE_FIELDS + Proof.CREATE_FIELDS
-        extra_kwargs = PROOF_TYPE_FIELD_EXTRA_KWARGS
 
 
-class ProofUpdateSerializer(BaseProofWriteSerializer):
+class ProofUpdateSerializer(serializers.ModelSerializer):
     location_id = serializers.PrimaryKeyRelatedField(
         queryset=Location.objects.all(), source="location", required=False
     )
@@ -196,7 +120,6 @@ class ProofUpdateSerializer(BaseProofWriteSerializer):
     class Meta:
         model = Proof
         fields = Proof.UPDATE_FIELDS + ["location_id"]
-        extra_kwargs = PROOF_TYPE_FIELD_EXTRA_KWARGS
 
     def update(self, instance, validated_data):
         location = validated_data.get("location")

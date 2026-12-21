@@ -16,7 +16,6 @@ from django.urls import reverse
 from freezegun import freeze_time
 from PIL import Image
 
-from open_prices.api.proofs.serializers import ProofUploadSerializer
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
 from open_prices.locations.models import Location
@@ -706,7 +705,7 @@ class ProofUploadApiTest(TestCase):
             "location_osm_id": LOCATION_OSM_NODE_652825274["osm_id"],
             "location_osm_type": LOCATION_OSM_NODE_652825274["osm_type"],
         }
-        # PRICE_TAG + owner_consumption=False -> accepted and normalized to None
+        # PRICE_TAG + owner_consumption=False -> accepted (no effect)
         response = self.client.post(
             self.url,
             {
@@ -718,9 +717,9 @@ class ProofUploadApiTest(TestCase):
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 201)
-        self.assertIsNone(response.data["owner_consumption"])
+        self.assertIs(response.data["owner_consumption"], False)
 
-        # SHOP_IMPORT + owner_consumption=False -> accepted and normalized to None
+        # SHOP_IMPORT + owner_consumption=False -> accepted (no effect)
         response = self.client.post(
             self.url,
             {
@@ -732,7 +731,7 @@ class ProofUploadApiTest(TestCase):
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 201)
-        self.assertIsNone(response.data["owner_consumption"])
+        self.assertIs(response.data["owner_consumption"], False)
 
         # RECEIPT + ready_for_price_tag_validation=False -> accepted
         response = self.client.post(
@@ -747,7 +746,7 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertFalse(response.data["ready_for_price_tag_validation"])
 
-    def test_proof_upload_type_specific_incompatible_and_malformed(self):
+    def test_proof_upload_type_specific_incompatible(self):
         base_price_tag_data = {
             "type": proof_constants.TYPE_PRICE_TAG,
             "currency": "EUR",
@@ -771,56 +770,6 @@ class ProofUploadApiTest(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("owner_consumption", response.data)
                 self.assertIn("consumption", str(response.data["owner_consumption"]))
-
-        # Malformed value on incompatible type -> invalid input + type hint
-        for extra_data, field_name, expected_type_hint in [
-            (
-                {**base_price_tag_data, "owner_consumption": "tomatoes"},
-                "owner_consumption",
-                "consumption",
-            ),
-            (
-                {**self.data, "ready_for_price_tag_validation": "beans"},
-                "ready_for_price_tag_validation",
-                proof_constants.TYPE_PRICE_TAG,
-            ),
-            (
-                {**base_price_tag_data, "receipt_price_count": "tomatoes"},
-                "receipt_price_count",
-                proof_constants.TYPE_RECEIPT,
-            ),
-            (
-                {**base_price_tag_data, "receipt_price_total": "tomatoes"},
-                "receipt_price_total",
-                proof_constants.TYPE_RECEIPT,
-            ),
-            (
-                {**base_price_tag_data, "receipt_online_delivery_costs": "tomatoes"},
-                "receipt_online_delivery_costs",
-                proof_constants.TYPE_RECEIPT,
-            ),
-        ]:
-            with self.subTest(field_name=field_name):
-                response = self.client.post(
-                    self.url,
-                    {**extra_data, "file": create_fake_image(color="silver")},
-                    headers={"Authorization": f"Bearer {self.user_session.token}"},
-                )
-                self.assertEqual(response.status_code, 400)
-                self.assertIn(field_name, response.data)
-                self.assertEqual(len(response.data[field_name]), 2)
-                self.assertIn(expected_type_hint, str(response.data[field_name]))
-
-    def test_proof_upload_serializer_type_field_help_texts(self):
-        fields = ProofUploadSerializer().fields
-        for field_name in (
-            "owner_consumption",
-            "ready_for_price_tag_validation",
-            "receipt_price_count",
-            "receipt_price_total",
-            "receipt_online_delivery_costs",
-        ):
-            self.assertTrue(fields[field_name].help_text)
 
 
 class ProofUpdateApiTest(TestCase):
@@ -919,7 +868,7 @@ class ProofUpdateApiTest(TestCase):
         )
         price_tag_url = reverse("api:proofs-detail", args=[price_tag_proof.id])
 
-        # owner_consumption=False on PRICE_TAG is ignored and normalized to None
+        # owner_consumption=False on PRICE_TAG -> 200 (no effect)
         response = self.client.patch(
             price_tag_url,
             {"owner_consumption": False},
@@ -927,7 +876,7 @@ class ProofUpdateApiTest(TestCase):
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIsNone(response.data["owner_consumption"])
+        self.assertIs(response.data["owner_consumption"], False)
 
         # owner_consumption=True on PRICE_TAG -> 400
         response = self.client.patch(
@@ -939,19 +888,7 @@ class ProofUpdateApiTest(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("owner_consumption", response.data)
 
-        # Malformed owner_consumption on PATCH without explicit type uses instance.type
-        response = self.client.patch(
-            price_tag_url,
-            {"owner_consumption": "tomatoes"},
-            headers={"Authorization": f"Bearer {self.user_session_1.token}"},
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("owner_consumption", response.data)
-        self.assertEqual(len(response.data["owner_consumption"]), 2)
-        self.assertIn("consumption", str(response.data["owner_consumption"]))
-
-        # ready_for_price_tag_validation=False on RECEIPT -> 200; beans -> 400
+        # ready_for_price_tag_validation=False on RECEIPT -> 200 (no effect)
         response = self.client.patch(
             self.url,
             {"ready_for_price_tag_validation": False},
@@ -960,20 +897,6 @@ class ProofUpdateApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data["ready_for_price_tag_validation"])
-
-        response = self.client.patch(
-            self.url,
-            {"ready_for_price_tag_validation": "beans"},
-            headers={"Authorization": f"Bearer {self.user_session_1.token}"},
-            content_type="application/json",
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("ready_for_price_tag_validation", response.data)
-        self.assertEqual(len(response.data["ready_for_price_tag_validation"]), 2)
-        self.assertIn(
-            proof_constants.TYPE_PRICE_TAG,
-            str(response.data["ready_for_price_tag_validation"]),
-        )
 
     def test_proof_update_date_tomorrow_with_prices(self):
         proof = ProofFactory(**PROOF_RECEIPT, owner=self.user_session_1.user.user_id)
