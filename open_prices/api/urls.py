@@ -19,7 +19,7 @@ from open_prices.api.proofs.views import (
     ProofViewSet,
     ReceiptItemViewSet,
 )
-from open_prices.api.stats.views import StatsView
+from open_prices.api.stats.views import StatsView, TodayStatsView
 from open_prices.api.users.views import UserViewSet
 from open_prices.api.views import StatusView
 
@@ -44,6 +44,7 @@ urlpatterns = [
     path("v1/session", SessionView.as_view(), name="session"),
     # stats urls
     path("v1/stats", StatsView.as_view(), name="stats"),
+    path("v1/stats/today", TodayStatsView.as_view(), name="stats-today"),
     # health check
     path("v1/status", StatusView.as_view(), name="status"),
     # Swagger / OpenAPI documentation
