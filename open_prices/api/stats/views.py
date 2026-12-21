@@ -44,7 +44,7 @@ class TodayStatsView(APIView):
             "created__gte"
         ) or timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
 
-        # 1 entry per start of day (a few dozen: 1 per timezone)
+        # 1 entry per start of day (max 100: quarter hours within 25 hours)
         cache_key = f"stats_today_{created__gte.isoformat()}"
         today_stats = cache.get(cache_key)
         if today_stats is None:

@@ -3,6 +3,7 @@ import datetime
 from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
+from freezegun import freeze_time
 from rest_framework.test import APITestCase
 
 from open_prices.locations.factories import LocationFactory
@@ -27,6 +28,7 @@ class StatsTest(APITestCase):
         self.assertEqual(len(response.json().keys()), len(TotalStats.COUNT_FIELDS) + 1)
 
 
+@freeze_time("2026-12-21 12:00:00")  # fixtures & requests on the same day
 class TodayStatsTest(APITestCase):
     @classmethod
     def setUpTestData(cls):
@@ -72,10 +74,7 @@ class TodayStatsTest(APITestCase):
         self.assertEqual(data["location_with_price_count"], 1)
         self.assertEqual(data["user_with_price_count"], 1)
         # default: start of the current UTC day
-        self.assertEqual(
-            datetime.datetime.fromisoformat(data["created__gte"]),
-            timezone.now().replace(hour=0, minute=0, second=0, microsecond=0),
-        )
+        self.assertEqual(data["created__gte"], "2026-12-21T00:00:00Z")
 
     def test_get_today_stats_created__gte(self):
         created__gte = timezone.now() - datetime.timedelta(hours=23)
@@ -88,11 +87,31 @@ class TodayStatsTest(APITestCase):
             datetime.datetime.fromisoformat(data["created__gte"]), created__gte
         )
 
+    def test_get_today_stats_created__gte_25_hour_day(self):
+        # DST end: local midnight can be up to 25 hours ago
+        created__gte = timezone.now() - datetime.timedelta(hours=24, minutes=30)
+        response = self.client.get(self.url, {"created__gte": created__gte.isoformat()})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["price_count"], 2)
+
+    def test_get_today_stats_created__gte_rounded(self):
+        for created__gte, created__gte_rounded in [
+            ("2026-12-21T07:07:23Z", "2026-12-21T07:00:00Z"),
+            ("2026-12-21T07:59:59.999Z", "2026-12-21T07:45:00Z"),
+            # Nepal (UTC+05:45) midnight: unchanged, in UTC
+            ("2026-12-21T00:00:00+05:45", "2026-12-20T18:15:00Z"),
+        ]:
+            with self.subTest(created__gte=created__gte):
+                response = self.client.get(self.url, {"created__gte": created__gte})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["created__gte"], created__gte_rounded)
+
     def test_get_today_stats_created__gte_invalid(self):
         now = timezone.now()
         for created__gte in [
             "not-a-date",
-            (now - datetime.timedelta(hours=47)).isoformat(),  # not today
+            (now - datetime.timedelta(hours=26)).isoformat(),  # not today
+            (now - datetime.timedelta(hours=47)).isoformat(),
             (now + datetime.timedelta(hours=1)).isoformat(),  # in the future
         ]:
             with self.subTest(created__gte=created__gte):
