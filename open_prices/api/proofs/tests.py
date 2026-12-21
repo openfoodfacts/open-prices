@@ -698,6 +698,104 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("ready_for_price_tag_validation", response.data)
 
+    def test_proof_create_owner_consumption(self):
+        data_price_tag = {
+            **{
+                key: value
+                for key, value in self.data.items()
+                if key
+                not in [
+                    "receipt_price_count",
+                    "receipt_price_total",
+                    "owner_consumption",
+                ]
+            },
+            "type": proof_constants.TYPE_PRICE_TAG,
+        }
+        # consumption proof: can be set
+        response = self.client.post(
+            self.url,
+            {**self.data, "file": create_fake_image(color="olive")},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["owner_consumption"], True)
+        # community proof: False has no effect
+        response = self.client.post(
+            self.url,
+            {
+                **data_price_tag,
+                "file": create_fake_image(color="navy"),
+                "owner_consumption": False,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["owner_consumption"], False)
+        # community proof: True is not allowed
+        response = self.client.post(
+            self.url,
+            {
+                **data_price_tag,
+                "file": create_fake_image(color="teal"),
+                "owner_consumption": True,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("owner_consumption", response.data)
+
+    def test_proof_create_ready_for_price_tag_validation(self):
+        data_price_tag = {
+            **{
+                key: value
+                for key, value in self.data.items()
+                if key
+                not in [
+                    "receipt_price_count",
+                    "receipt_price_total",
+                    "owner_consumption",
+                ]
+            },
+            "type": proof_constants.TYPE_PRICE_TAG,
+        }
+        # price tag proof: can be set
+        response = self.client.post(
+            self.url,
+            {
+                **data_price_tag,
+                "file": create_fake_image(color="maroon"),
+                "ready_for_price_tag_validation": True,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["ready_for_price_tag_validation"], True)
+        # other proof types: False has no effect
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": create_fake_image(color="lime"),
+                "ready_for_price_tag_validation": False,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["ready_for_price_tag_validation"], False)
+        # other proof types: True is not allowed
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": create_fake_image(color="coral"),
+                "ready_for_price_tag_validation": True,
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("ready_for_price_tag_validation", response.data)
+
 
 class ProofUpdateApiTest(TestCase):
     @classmethod
