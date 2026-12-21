@@ -6,6 +6,8 @@ Depending on your needs, there are different ways to access the Open Prices data
 
 see [API](API.md)
 
+The API is rate limited (see [API](API.md)): for bulk needs, use the Hugging Face dataset or the exports below.
+
 ## Hugging Face
 
 Parquet dataset on Hugging Face: [https://huggingface.co/datasets/openfoodfacts/open-prices](https://huggingface.co/datasets/openfoodfacts/open-prices)
