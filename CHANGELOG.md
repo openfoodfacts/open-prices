@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.126.0](https://github.com/openfoodfacts/open-prices/compare/v1.125.0...v1.126.0) (2026-12-21)
+
+
+### Features
+
+* **Cache:** show the cache entries in the admin (read-only, deletable) ([#1785](https://github.com/openfoodfacts/open-prices/issues/1785)) ([026566b](https://github.com/openfoodfacts/open-prices/commit/026566b3b392983904ada7fd9be74d64182ea168))
+* **Cache:** store the cache in the database (shared by all the workers) ([#1784](https://github.com/openfoodfacts/open-prices/issues/1784)) ([f190ef5](https://github.com/openfoodfacts/open-prices/commit/f190ef583f1671bd09108f08b54c2262b63fcdbc))
+* **Stats:** new /stats/today endpoint with the live counts of the day ([#1783](https://github.com/openfoodfacts/open-prices/issues/1783)) ([d991ff9](https://github.com/openfoodfacts/open-prices/commit/d991ff9de187be7ae37fa6d6ebe92145b884a3e8))
+
+
+### Bug Fixes
+
+* **Proofs:** API: accept owner_consumption=false on community proofs ([#1718](https://github.com/openfoodfacts/open-prices/issues/1718)) ([79023ba](https://github.com/openfoodfacts/open-prices/commit/79023baae75fc2aad5b516ae4c3eb60e6006c966))
+
+
+### Documentation
+
+* **API:** document the rate limits ([#1766](https://github.com/openfoodfacts/open-prices/issues/1766)) ([931419c](https://github.com/openfoodfacts/open-prices/commit/931419cf283ce0970d4ae024cd006d0e69b2e67c))
+* **Proofs:** API: help_text on type-specific fields (receipt_*, ready_for_price_tag_validation, owner_consumption) ([#1787](https://github.com/openfoodfacts/open-prices/issues/1787)) ([eabb594](https://github.com/openfoodfacts/open-prices/commit/eabb5943c023ecff23ae9c4e59ca02d009895064))
+
+
+### Technical
+
+* **Proofs:** API: remove the unused process-with-gemini endpoint ([#1788](https://github.com/openfoodfacts/open-prices/issues/1788)) ([9d1fee2](https://github.com/openfoodfacts/open-prices/commit/9d1fee24c47f6d2ad3ea424e2282b0f1ef26464d))
+
 ## [1.125.0](https://github.com/openfoodfacts/open-prices/compare/v1.124.1...v1.125.0) (2026-12-20)
 
 
