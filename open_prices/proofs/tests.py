@@ -549,7 +549,14 @@ class ProofModelSaveTest(TestCase):
                         type=PROOF_TYPE,
                         owner_consumption=OWNER_CONSUMPTION_OK,
                     )
-        for OWNER_CONSUMPTION_NOT_OK in [True, False]:
+        for OWNER_CONSUMPTION_OK in [None, False]:  # False: no effect
+            for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
+                with self.subTest(OWNER_CONSUMPTION_OK=OWNER_CONSUMPTION_OK):
+                    ProofFactory(
+                        type=PROOF_TYPE,
+                        owner_consumption=OWNER_CONSUMPTION_OK,
+                    )
+        for OWNER_CONSUMPTION_NOT_OK in [True]:
             for PROOF_TYPE in proof_constants.TYPE_GROUP_COMMUNITY_LIST:
                 with self.subTest(OWNER_CONSUMPTION_NOT_OK=OWNER_CONSUMPTION_NOT_OK):
                     self.assertRaises(

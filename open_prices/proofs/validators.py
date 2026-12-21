@@ -147,7 +147,7 @@ def validate_proof_type_receipt_rules(instance):
 def validate_proof_type_consumption_rules(instance):
     errors = dict()
     if instance.type not in proof_constants.TYPE_GROUP_CONSUMPTION_LIST:
-        if instance.owner_consumption is not None:
+        if instance.owner_consumption:
             utils.add_validation_error(
                 errors,
                 "owner_consumption",
