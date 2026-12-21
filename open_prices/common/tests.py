@@ -1048,3 +1048,18 @@ class RunCommandAdminTest(TestCase):
         self.client.post(self.url, {"command": "update_total_stats"})
         task = Success.objects.get(group="update_total_stats")
         self.assertEqual(len(task.name), 100)
+
+
+class CacheTest(TestCase):
+    """The cache is stored in the database (shared by all the workers)"""
+
+    def test_cache_stored_in_database(self):
+        from django.core.cache import cache
+        from django.db import connection
+
+        cache.clear()
+        cache.set("test_key", {"count": 42}, timeout=60)
+        self.assertEqual(cache.get("test_key"), {"count": 42})
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT cache_key FROM cache")
+            self.assertEqual(cursor.fetchall(), [(":1:test_key",)])
