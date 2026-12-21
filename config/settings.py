@@ -140,6 +140,20 @@ DATABASES = {
 }
 
 
+# Cache
+# https://docs.djangoproject.com/en/5.0/topics/cache/#database-caching
+# ------------------------------------------------------------------------------
+
+# shared by all the workers (unlike the default per-process memory cache)
+# the table is created by a migration (see common/migrations/0001_cache.py)
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "cache",
+    }
+}
+
+
 # Password validation
 # https://docs.djangoproject.com/en/5.0/ref/settings/#auth-password-validators
 # ------------------------------------------------------------------------------
