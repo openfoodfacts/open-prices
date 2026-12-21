@@ -36,7 +36,6 @@ from open_prices.api.proofs.serializers import (
     ProofFullSerializer,
     ProofHalfFullSerializer,
     ProofHistorySerializer,
-    ProofProcessWithGeminiSerializer,
     ProofUpdateSerializer,
     ProofUploadSerializer,
     ReceiptItemFullSerializer,
@@ -55,7 +54,6 @@ from open_prices.common.permission import (
 from open_prices.prices import constants as price_constants
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.constants import TYPE_RECEIPT
-from open_prices.proofs.ml.price_tags import extract_from_price_tag
 from open_prices.proofs.models import (
     PriceTag,
     Proof,
@@ -247,22 +245,6 @@ class ProofViewSet(
     )
     def upload(self, request: Request) -> Response:
         return base_upload(request, draft=False)
-
-    @extend_schema(request=ProofProcessWithGeminiSerializer)
-    @action(
-        detail=False,
-        methods=["POST"],
-        url_path="process-with-gemini",
-        parser_classes=[MultiPartParser],
-    )
-    def process_with_gemini(self, request: Request) -> Response:
-        files = request.FILES.getlist("files")
-        sample_files = [PIL.Image.open(file.file) for file in files]
-        labels = [
-            extract_from_price_tag(sample_file).parsed.model_dump()
-            for sample_file in sample_files
-        ]
-        return Response({"labels": labels}, status=status.HTTP_200_OK)
 
     @extend_schema(responses=ProofHistorySerializer(many=True))
     @action(detail=True, methods=["GET"])
