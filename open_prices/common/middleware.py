@@ -13,6 +13,12 @@ def custom_exception_handler(exc: Exception, context: View):
     """
     response = exception_handler(exc, context)
 
+    if isinstance(exc, exceptions.BadRequest):
+        return Response(
+            data={"detail": str(exc) or "Bad request."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     if isinstance(exc, exceptions.ValidationError):
         # message_dict only exists if the error was raised with a dict of fields
         if hasattr(exc, "error_dict"):
