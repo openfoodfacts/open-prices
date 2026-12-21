@@ -375,13 +375,27 @@ class ProofModelSaveTest(TestCase):
     def test_proof_date_validation(self):
         for DATE_OK in [None, "2024-01-01", "20240101", "2024-1-1", "1000-01-01"]:
             ProofFactory(date=DATE_OK)
-        for DATE_NOT_OK in ["3000-01-01", "01-01-2000"]:
-            with self.subTest(DATE_NOT_OK=DATE_NOT_OK):
-                self.assertRaises(ValidationError, ProofFactory, date=DATE_NOT_OK)
+        with self.assertRaises(ValidationError) as cm:
+            ProofFactory(date="3000-01-01")
+        self.assertEqual(
+            cm.exception.message_dict,
+            {"date": ["Should not be in the future"]},
+        )
+        with self.assertRaises(ValidationError) as cm:
+            ProofFactory(date="01-01-2000")
+        self.assertIn(
+            "Parsing error. Expected format: YYYY-MM-DD",
+            cm.exception.message_dict["date"],
+        )
         with freeze_time("2025-01-01"):
             ProofFactory(date="2025-01-01")  # today
             ProofFactory(date="2025-01-02")  # tomorrow accepted as well
-            self.assertRaises(ValidationError, ProofFactory, date="2025-01-03")
+            with self.assertRaises(ValidationError) as cm:
+                ProofFactory(date="2025-01-03")
+            self.assertEqual(
+                cm.exception.message_dict,
+                {"date": ["Should not be in the future"]},
+            )
 
     def test_proof_location_validation(self):
         location_osm = LocationFactory()
@@ -414,26 +428,62 @@ class ProofModelSaveTest(TestCase):
                 location_osm_type=LOCATION_OSM_TYPE_NOT_OK,
             )
         # location_id unknown
-        self.assertRaises(
-            ValidationError,
-            ProofFactory,
-            location_id=999,
-            location_osm_id=None,
-            location_osm_type=None,
+        with self.assertRaises(ValidationError) as cm:
+            ProofFactory(
+                location_id=999,
+                location_osm_id=None,
+                location_osm_type=None,
+            )
+        self.assertIn(
+            "Location not found",
+            cm.exception.message_dict["location"],
         )
         # cannot mix location_id & location_osm_id/type
-        self.assertRaises(
-            ValidationError,
-            ProofFactory,
-            location_id=location_osm.id,
-            location_osm_id=None,  # needed
-            location_osm_type=None,  # needed
+        with self.assertRaises(ValidationError) as cm:
+            ProofFactory(
+                location_id=location_osm.id,
+                location_osm_id=None,  # needed
+                location_osm_type=None,  # needed
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {
+                "location": [
+                    f"Location location_osm_id ({location_osm.osm_id}) does not match the proof location_osm_id (None)",
+                    f"Location location_osm_type ({location_osm.osm_type}) does not match the proof location_osm_type (None)",
+                ]
+            },
         )
-        self.assertRaises(
-            ValidationError,
-            ProofFactory,
-            location_id=location_online.id,
-            location_osm_id=LOCATION_OSM_ID_OK,  # should be None
+        with self.assertRaises(ValidationError) as cm:
+            ProofFactory(
+                location_id=location_online.id,
+                location_osm_id=LOCATION_OSM_ID_OK,  # should be None
+                location_osm_type=None,
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {
+                "location_osm_id": [
+                    f"Should not be set (location type is {location_constants.TYPE_ONLINE})"
+                ]
+            },
+        )
+        with self.assertRaises(ValidationError) as cm:
+            ProofFactory(
+                location_id=location_online.id,
+                location_osm_id=LOCATION_OSM_ID_OK,  # should be None
+                location_osm_type=location_constants.OSM_TYPE_NODE,  # should be None
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {
+                "location_osm_id": [
+                    f"Should not be set (location type is {location_constants.TYPE_ONLINE})"
+                ],
+                "location_osm_type": [
+                    f"Should not be set (location type is {location_constants.TYPE_ONLINE})"
+                ],
+            },
         )
         # location_id ok
         ProofFactory(
