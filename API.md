@@ -25,6 +25,7 @@ We have two environments:
 
 - Requests are rate limited per IP address: 2 requests per second on average (120 per minute), with bursts of up to 120 requests
 - Over the limit, the API returns `429 Too Many Requests`: wait and retry (e.g. with an exponential backoff)
+- Clients that keep ignoring the `429` (more than 300 errors in 10 minutes) are blocked for a day
 - Please set a `User-Agent` with your app name and a contact (e.g. `MyApp/1.0 (contact@example.com)`), so we can reach you if needed
 - To get a lot of data, use the [daily exports](data.md) instead of paging through the API
 
