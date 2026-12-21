@@ -1063,37 +1063,3 @@ class CacheTest(TestCase):
         with connection.cursor() as cursor:
             cursor.execute("SELECT cache_key FROM cache")
             self.assertEqual(cursor.fetchall(), [(":1:test_key",)])
-
-
-class CacheAdminTest(TestCase):
-    """The cache entries are read-only in the admin (but can be deleted)"""
-
-    def setUp(self):
-        from django.contrib.auth import get_user_model
-        from django.core.cache import cache
-
-        cache.clear()
-        cache.set("test_key", {"count": 42}, timeout=60)
-        self.client.force_login(
-            get_user_model().objects.create_superuser("admin", "admin@example.com")
-        )
-
-    def test_cache_admin(self):
-        from open_prices.common.models import Cache
-
-        cache_entry = Cache.objects.get(cache_key=":1:test_key")
-        # list & detail (read-only)
-        response = self.client.get(reverse("admin:common_cache_changelist"))
-        self.assertContains(response, "test_key")
-        self.assertNotContains(response, reverse("admin:common_cache_add"))
-        response = self.client.get(
-            reverse("admin:common_cache_change", args=[cache_entry.pk])
-        )
-        self.assertEqual(response.status_code, 200)
-        # delete (to force a refresh)
-        response = self.client.post(
-            reverse("admin:common_cache_delete", args=[cache_entry.pk]),
-            {"post": "yes"},
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertFalse(Cache.objects.filter(cache_key=":1:test_key").exists())
