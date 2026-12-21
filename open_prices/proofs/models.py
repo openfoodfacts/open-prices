@@ -19,7 +19,9 @@ from open_prices.common import (
     history,
     utils,
 )
+from open_prices.common import validators as common_validators
 from open_prices.locations import constants as location_constants
+from open_prices.locations import validators as location_validators
 from open_prices.locations.models import Location
 from open_prices.moderation.models import Flag
 from open_prices.proofs import constants as proof_constants
@@ -277,8 +279,12 @@ class Proof(models.Model):
     def clean(self, *args, **kwargs):
         # store all ValidationError in a dict
         validation_errors = utils.merge_validation_errors(
-            proof_validators.validate_proof_date_rules(self),
-            proof_validators.validate_proof_location_rules(self),
+            common_validators.validate_date_rules(self),
+            location_validators.validate_location_reference_rules(
+                self,
+                model_label="proof",
+                online_osm_error_message=f"Should not be set (location type is {location_constants.TYPE_ONLINE})",
+            ),
             proof_validators.validate_proof_type_price_tag_rules(self),
             proof_validators.validate_proof_type_receipt_rules(self),
             proof_validators.validate_proof_type_consumption_rules(self),

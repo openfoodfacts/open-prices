@@ -18,7 +18,9 @@ from open_prices.common import (
     openfoodfacts,
     utils,
 )
+from open_prices.common import validators as common_validators
 from open_prices.locations import constants as location_constants
+from open_prices.locations import validators as location_validators
 from open_prices.locations.models import Location
 from open_prices.moderation.models import Flag
 from open_prices.prices import constants as price_constants
@@ -337,8 +339,12 @@ class Price(models.Model):
         validation_errors = utils.merge_validation_errors(
             price_validators.validate_price_product_code_or_category_tag_rules(self),
             price_validators.validate_price_price_rules(self),
-            price_validators.validate_price_date_rules(self),
-            price_validators.validate_price_location_rules(self),
+            common_validators.validate_date_rules(self),
+            location_validators.validate_location_reference_rules(
+                self,
+                model_label="price",
+                online_osm_error_message="Can only be set if location type is OSM",
+            ),
             price_validators.validate_price_proof_rules(self),
         )
         # return
