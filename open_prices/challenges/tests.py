@@ -1,4 +1,7 @@
+from unittest.mock import patch
+
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.test import TestCase
 from freezegun import freeze_time
 
@@ -92,6 +95,15 @@ class ChallengeModelSaveTest(TestCase):
         # challenge with categories
         c = ChallengeFactory(categories=["en:breakfasts", "en:spreads"])
         self.assertGreater(len(c.categories_full), len(c.categories))
+
+    def test_challenge_post_create_calculate_labels(self):
+        # challenge without labels
+        c = ChallengeFactory(labels=[])
+        self.assertEqual(c.labels_full, [])
+        # challenge with labels
+        c = ChallengeFactory(labels=["en:organic"])
+        self.assertIn("en:organic", c.labels_full)
+        self.assertIn("en:eu-organic", c.labels_full)  # child of 'en:organic'
 
     def test_challenge_post_create_calculate_stats(self):
         c = ChallengeFactory(is_published=False, start_date=None, end_date=None)
@@ -424,3 +436,11 @@ class ChallengePropertyTest(TestCase):
                 }
             ],
         )
+
+
+class UpdateChallengesCommandTest(TestCase):
+    def test_update_challenges(self):
+        with patch.object(Challenge, "update_task", return_value=3) as mock_update_task:
+            result = call_command("update_challenges")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "3 challenges updated")

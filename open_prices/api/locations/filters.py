@@ -37,6 +37,9 @@ class LocationFilter(django_filters.FilterSet):
     osm_address_country__like = django_filters.CharFilter(
         field_name="osm_address_country", lookup_expr="icontains"
     )
+    osm_address_country_code = django_filters.CharFilter(
+        field_name="osm_address_country_code", lookup_expr="iexact"
+    )
     price_count__gte = django_filters.NumberFilter(
         field_name="price_count", lookup_expr="gte"
     )
@@ -51,4 +54,13 @@ class LocationFilter(django_filters.FilterSet):
     class Meta:
         model = Location
         form = LocationFilterForm
-        fields = ["type", "osm_type", "osm_tag_key", "osm_tag_value", "price_count"]
+        fields = {
+            "id": ["exact", "in"],
+            "type": ["exact"],
+            "osm_type": ["exact"],
+            "osm_tag_key": ["exact"],
+            "osm_tag_value": ["exact"],
+            "osm_brand": ["exact"],
+            "price_count": ["exact"],
+            "created": ["gte", "lte"],
+        }

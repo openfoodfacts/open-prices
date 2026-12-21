@@ -1,68 +1,122 @@
+import datetime
+import time
 from collections import Counter
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandParser
+from django.db.models import Exists, OuterRef, QuerySet
+from django.utils import timezone
 
+from open_prices.prices.models import Price
 from open_prices.proofs.models import Proof, ReceiptItem
-from open_prices.proofs.utils import match_receipt_item_with_price
+from open_prices.proofs.utils import match_proof_receipt_items_with_prices
 
-proof_qs = (
-    Proof.objects.has_type_receipt()
-    .with_stats()
-    .filter(price_count_annotated__gt=0, receipt_item_count_annotated__gt=0)
-)
+BATCH_SIZE = 500
 
 
-def stats():
-    print("ReceiptItem:", ReceiptItem.objects.count())
-    print("Proof RECEIPT:", Proof.objects.has_type_receipt().count())
-    print("Proof RECEIPT with prices & receipt_items:", proof_qs.all().count())
-    print(
-        "ReceiptItem per status:",
-        Counter(ReceiptItem.objects.all().values_list("status", flat=True)),
+def get_proof_queryset(days: int | None = None) -> QuerySet[Proof]:
+    """
+    RECEIPT proofs with at least 1 open receipt item (no status, no price)
+    and at least 1 price not linked to a receipt item
+    """
+    proof_qs = (
+        Proof.objects.has_type_receipt()
+        .filter(
+            Exists(
+                ReceiptItem.objects.filter(
+                    proof_id=OuterRef("id"), status__isnull=True, price__isnull=True
+                )
+            ),
+            Exists(
+                Price.objects.filter(
+                    proof_id=OuterRef("id"), receipt_items__isnull=True
+                )
+            ),
+        )
+        .order_by("id")
     )
-    print(
-        "ReceiptItem without a price_id:",
-        ReceiptItem.objects.filter(price_id__isnull=True).count(),
-    )
+    if days is not None:
+        # only the proofs with recent activity (ex: for the scheduled runs)
+        since = timezone.now() - datetime.timedelta(days=days)
+        proof_qs = proof_qs.filter(
+            Exists(Price.objects.filter(proof_id=OuterRef("id"), created__gte=since))
+            | Exists(
+                ReceiptItem.objects.filter(proof_id=OuterRef("id"), created__gte=since)
+            )
+        )
+    return proof_qs
 
 
 class Command(BaseCommand):
     """
-    For each proof...
-    try to match generated receipt_items with existing prices
-    - skip proofs without receipt_items or without prices
-    - skip receipt_items that already have a price_id or that have no predictions
-    - finally loop on each price and try to match with the receipt_item prediction data  # noqa
+    For each RECEIPT proof with open receipt items & prices not linked to a receipt item,
+    try to match them (see match_proof_receipt_items_with_prices)
+    - receipt items already handled (status set, ex: deleted) are skipped
+    - use --dry-run to only count the matches, without saving them
+    - use --verbosity 2 to print each match
+    - use --days N to only process the proofs with recent activity (scheduled weekly)
     """
 
     help = "Match receipt items with existing prices."
 
-    def handle(self, *args, **options) -> None:  # type: ignore
-        self.stdout.write("=== Stats before ===")
-        stats()
-
-        self.stdout.write(
-            "=== Running matching script on all RECEIPT proofs with prices & receipt_items..."
+    def add_arguments(self, parser: CommandParser) -> None:
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Only count the matches, without saving them.",
         )
-        for index, proof in enumerate(proof_qs.all()):
-            for receipt_item in proof.receipt_items.all():
-                if receipt_item.price_id is not None:
-                    continue
-                elif receipt_item.predicted_data is None:
-                    continue
-                else:
-                    for price in proof.prices.all():
-                        # skip if price already has a receipt_item match
-                        if price.receipt_items.count() > 0:
-                            continue
-                        # match only on price
-                        elif match_receipt_item_with_price(receipt_item, price):
-                            receipt_item.price_id = price.id
-                            receipt_item.status = 1
-                            receipt_item.save()
-                            break
-            if index % 500 == 0:
-                self.stdout.write(f"Processed {index} proofs")
+        parser.add_argument(
+            "--days",
+            type=int,
+            help="Only the proofs with a price or a receipt item created in the last N days "
+            "(default: all the proofs).",
+        )
 
-        self.stdout.write("=== Stats after ===")
-        stats()
+    def stats(self, days: int | None = None) -> None:
+        self.stdout.write(
+            f"ReceiptItem per status: {dict(Counter(ReceiptItem.objects.values_list('status', flat=True)))}"
+        )
+        self.stdout.write(
+            f"RECEIPT proofs with open receipt items & unlinked prices: {get_proof_queryset(days).count()}"
+        )
+
+    def handle(self, *args, **options) -> str:  # type: ignore
+        dry_run = options["dry_run"]
+        days = options["days"]
+        # verbosity 1 (default): stats & progress, 2: each match, 0: summary only
+        verbosity = options["verbosity"]
+
+        if verbosity >= 1:
+            self.stdout.write("=== Stats before ===")
+            self.stats(days)
+            self.stdout.write(
+                f"=== Running matching script{' (dry run)' if dry_run else ''}..."
+            )
+        # load the ids first: iterating the queryset directly (server-side cursor)
+        # can take a very long time before returning the first proof
+        proof_ids = list(get_proof_queryset(days).values_list("id", flat=True))
+        start = time.monotonic()
+        match_count = 0
+        for batch_start in range(0, len(proof_ids), BATCH_SIZE):
+            batch_ids = proof_ids[batch_start : batch_start + BATCH_SIZE]
+            for proof in Proof.objects.filter(id__in=batch_ids).order_by("id"):
+                matches = match_proof_receipt_items_with_prices(proof, dry_run=dry_run)
+                match_count += len(matches)
+                if verbosity >= 2:
+                    for receipt_item, price in matches:
+                        self.stdout.write(
+                            f"Proof {proof.id}: ReceiptItem {receipt_item.id} -> Price {price.id}"
+                        )
+            if verbosity >= 1:
+                self.stdout.write(
+                    f"Processed {batch_start + len(batch_ids)}/{len(proof_ids)} proofs "
+                    f"({time.monotonic() - start:.0f}s): {match_count} matches"
+                )
+
+        if verbosity >= 1:
+            self.stdout.write("=== Stats after ===")
+            self.stats(days)
+        # returned: printed, and stored as the task result when run by Django Q
+        return (
+            f"{'(dry run) ' if dry_run else ''}"
+            f"Matched {match_count} receipt items on {len(proof_ids)} proofs"
+        )

@@ -6,11 +6,32 @@ In this page you can find all the information you need to set up a local develop
 
 * how to install the backend/API? see below
 * more comfortable with the frontend? Check out [open-prices-frontend](https://github.com/openfoodfacts/open-prices-frontend)
-* when you're ready, you can have a look at [good first issues](https://github.com/openfoodfacts/open-prices/issues?q=is%3Aissue+is%3Aopen+sort%3Aupdated-desc+label%3A%22good+first+issue%22)
+* when you're ready, read [Before you open a pull request](#before-you-open-a-pull-request) below, then have a look at the [good first issues](https://github.com/openfoodfacts/open-prices/issues?q=is%3Aissue+is%3Aopen+sort%3Aupdated-desc+label%3A%22%F0%9F%8F%84%E2%80%8D%E2%99%80%EF%B8%8F+good+first+issue%22)
+
+## Before you open a pull request
+
+Open Prices is maintained by a small team, and every review takes time. To avoid wasted work on both sides:
+
+1. **Start from an approved issue.** Pick an issue labeled [🏄‍♀️ good first issue](https://github.com/openfoodfacts/open-prices/issues?q=is%3Aissue+is%3Aopen+label%3A%22%F0%9F%8F%84%E2%80%8D%E2%99%80%EF%B8%8F+good+first+issue%22) or [help wanted](https://github.com/openfoodfacts/open-prices/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), or comment on / open an issue first and wait for a maintainer to confirm the change is wanted and how to approach it.
+2. **Pull requests not linked to an approved issue may be closed without review.** Exceptions: typo and documentation fixes.
+3. **Use the app first.** Add a few prices and proofs on [prices.openfoodfacts.org](https://prices.openfoodfacts.org): knowing how contributors use Open Prices is the best way to make useful changes.
+
+Not sure where to start? Ask in [#39](https://github.com/openfoodfacts/open-prices/issues/39).
+
+## AI usage
+
+AI tools are welcome, with a human in the loop:
+
+* Disclose the tool and how you used it in the pull request template.
+* You must understand, and be able to explain, every line you submit. Reviewers will ask.
+* Stay within the scope of the issue: no unrequested refactors or extra features.
+* Write issue and PR comments yourself, or at least read and edit them before posting.
+
+Pull requests that look like unreviewed AI output will be closed.
 
 ## Tech stack
 
-* Python 3.11
+* Python 3.12
 * [Django](https://www.djangoproject.com/) framework
 * PostgreSQL database
 
@@ -39,6 +60,22 @@ uv run --env-file .env python manage.py test
 ```
 
 ## Other useful commands
+
+### Docker
+
+```bash
+# logs
+docker compose logs -f api
+docker compose logs -f scheduler
+docker compose logs -f update-listener
+
+# Django shell & database
+docker compose exec api uv run python manage.py shell_plus
+docker compose exec postgres psql -U postgres
+
+# restart
+docker compose restart nginx
+```
 
 ### List packages
 
@@ -131,18 +168,23 @@ make cli args='run_ocr --override'
 Sometimes, due to Triton or Gemini API being unavailable (or any other issue), ML models may fail to run. If you want to retry running the ML models, you can do so by running the following command:
 
 ```bash
-make cli args='run_ml_models'
+make cli args='run_ml_models --apply'
 ```
 
-This run the following models:
+Without `--apply`, the command runs in dry-run mode: it only prints the number of proofs & price tags to process.
+
+This runs the following models, on the proofs & price tags that don't have their prediction yet:
 
 - `proof_classification` (detect the proof type)
-- `price_tag_detection` (the object detection model that detects the spacial position of each price tag, only if the proof is a price tag)
-- `receipt_extraction` (Gemini extraction for receipt, if the proof is a receipt)
-- `price_tag_extraction` (Gemini extraction of price tags, if the proof is a price tag)
+- `proof_price_tag_detection` (the object detection model that detects the spacial position of each price tag, only if the proof is a price tag)
+- `proof_receipt_extraction` (Gemini extraction for receipt, if the proof is a receipt)
+- `price_tag_classification` (classify the price tag image, only on the price tags that existed before the command started: the new ones are processed by the `PriceTag` `post_save` signal)
+- `price_tag_extraction` (Gemini extraction of price tags, same as above)
 
-If you want to run only a specific model, you can do so by passing the model name with `--types` flag. You can pass multiple model names separated by commas. For example, to run only the `proof_classification` and `price_tag_detection` models, you can run:
+The LLM models (`proof_receipt_extraction` & `price_tag_extraction`) skip the proofs whose user opted out (`ready_for_llm_processing` is `False`, see the "LLM opt-out" section in `docs/topics/ai/README.md`).
+
+If you want to run only specific models, you can pass their names with the `--types` flag: only these models are run. You can pass multiple model names separated by commas. For example, to run only the `proof_classification` and `proof_price_tag_detection` models, you can run:
 
 ```bash
-make cli args='run_ml_models --types proof_classification,price_tag_detection'
+make cli args='run_ml_models --types proof_classification,proof_price_tag_detection --apply'
 ```

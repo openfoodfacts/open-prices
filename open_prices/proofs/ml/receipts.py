@@ -1,24 +1,27 @@
+import copy
 import json
 import logging
 from typing import Literal
 
 import numpy as np
 from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
 from google import genai
 from openfoodfacts.types import JSONType
 from pydantic import BaseModel, Field
 
 from open_prices.common import google as common_google
-from open_prices.locations import constants as location_constants
 from open_prices.prices import constants as price_constants
 from open_prices.prices.models import Price
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.ml.common import DiscountType, RawCategory, Unit
+from open_prices.proofs.ml.receipt_location import get_location_suggestions
 from open_prices.proofs.models import Proof, ProofPrediction, ReceiptItem
 from open_prices.proofs.utils import (
     convert_image,
     generate_image_thumbnail_cv2,
-    open_image_cv2,
+    open_proof_image_cv2,
 )
 
 logger = logging.getLogger(__name__)
@@ -26,7 +29,25 @@ logger = logging.getLogger(__name__)
 
 # The schema version must be changed every time we introduce a breaking change
 # in the Receipt model.
-RECEIPT_SCHEMA_VERSION = "2.1"
+RECEIPT_SCHEMA_VERSION = "2.2"
+
+# Gemini model max payload size is 20MB: to prevent the payload from being too
+# large, we resize the images before upload.
+# Receipts are often long & narrow: with a smaller image (ex: 1024), the text
+# becomes too small to read (missing items, wrong dates & totals).
+# Note: the number of input tokens doesn't depend on the image size, but on the
+# media resolution (see below)
+RECEIPT_IMAGE_MAX_SIZE = 2048
+# The media resolution sets the number of tokens used by the model to "see" the
+# image (default: HIGH). ULTRA_HIGH: ~+1100 input tokens, but much better
+# results on long receipts. On the existing predictions, the issues (missing
+# items, wrong dates) increase from a height/width ratio of 2.5 (~13% of the
+# receipts): ULTRA_HIGH is only used for these tall receipts.
+# See https://github.com/openfoodfacts/open-prices/wiki/Benchmark-receipt-metadata-prediction
+RECEIPT_TALL_IMAGE_RATIO = 2.5
+RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION = (
+    genai.types.PartMediaResolutionLevel.MEDIA_RESOLUTION_ULTRA_HIGH
+)
 
 
 class ReceiptItemType(BaseModel):
@@ -195,6 +216,13 @@ class Receipt(BaseModel):
         "format (e.g. 'USD', 'EUR'). It should be null if the currency is not "
         "known. Example: 'EUR'",
     )
+    item_count: int | None = Field(
+        ...,
+        description="the number of articles (products) bought, as printed on the "
+        "receipt (ex: '15 ARTICLES'). It counts the quantities (2 x milk = 2), "
+        "not the receipt lines. It should be null if not printed on the receipt "
+        "(don't compute it from the items).",
+    )
     items: list[ReceiptItemType] = Field(
         ...,
         description="the list of items bought. It should be an empty list if no "
@@ -202,14 +230,29 @@ class Receipt(BaseModel):
     )
 
 
+def get_receipt_image_media_resolution(
+    image: np.ndarray,
+) -> genai.types.PartMediaResolutionLevel | None:
+    """Return the media resolution to use for a receipt image: higher for tall
+    receipts (see RECEIPT_TALL_IMAGE_RATIO), None (default) otherwise.
+
+    :param image: the (original) image, as a numpy array
+    """
+    height, width = image.shape[:2]
+    if width and height / width >= RECEIPT_TALL_IMAGE_RATIO:
+        return RECEIPT_TALL_IMAGE_MEDIA_RESOLUTION
+    return None
+
+
 def extract_from_receipt(image: np.ndarray) -> JSONType | None:
-    """Extract receipt information from an image."""
-    # Gemini model max payload size is 20MB
-    # To prevent the payload from being too large, we resize the images before
-    # upload
-    max_size = 1024
-    image = generate_image_thumbnail_cv2(image, max_size)
-    prompt = "Extract all relevant information, use empty strings for unknown values."
+    """Extract receipt information from an image.
+
+    The media resolution used is added to the extracted data
+    (`image_media_resolution`).
+    """
+    media_resolution = get_receipt_image_media_resolution(image)
+    image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
+    prompt = "Extract all relevant information, use null for unknown values."
     with genai.Client(
         credentials=common_google.get_google_credentials(),
         project=settings.GOOGLE_PROJECT,
@@ -218,9 +261,16 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
             model=common_google.GEMINI_MODEL_VERSION,
             contents=[
                 prompt,
-                genai.types.Part.from_bytes(
-                    data=convert_image(image, format="webp", quality=80),
-                    mime_type="image/webp",
+                genai.types.Part(
+                    inline_data=genai.types.Blob(
+                        data=convert_image(image, format="webp", quality=80),
+                        mime_type="image/webp",
+                    ),
+                    media_resolution=(
+                        genai.types.PartMediaResolution(level=media_resolution)
+                        if media_resolution
+                        else None
+                    ),
                 ),
             ],
             config=common_google.get_generation_config(
@@ -230,45 +280,34 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
     # Sometimes the response is not valid JSON, we try to parse it and return
     # None
     try:
-        return json.loads(response.text) if response.text else None
+        data = json.loads(response.text) if response.text else None
     except json.JSONDecodeError:
         logger.warning("Error decoding receipt extraction response: %s", response.text)
         return None
-
-
-def create_receipt_items_from_proof_prediction(
-    proof: Proof, proof_prediction: ProofPrediction
-) -> list[ReceiptItem]:
-    """Create receipt items from a proof prediction containing receipt item
-    detections.
-    Also looks up Prices table for similar product name and location to try to
-    extract the product code.
-
-    :param proof: the Proof instance to associate the ReceiptItems with
-    :param proof_prediction: the ProofPrediction instance containing the
-        receipt items detections
-    :return: the list of ReceiptItem instances created
-    """
-    if proof_prediction.model_name != common_google.GEMINI_MODEL_NAME:
-        logger.error(
-            "Proof prediction model %s is not a receipt extraction",
-            proof_prediction.model_name,
+    if data:
+        data["image_media_resolution"] = (
+            media_resolution.value if media_resolution else None
         )
-        return []
+    return data
 
-    # For every predicted item product name, look up a corresponding Price
-    product_names = [
-        item.get("product_name")
-        for item in proof_prediction.data.get("items", [])
-        if item.get("product_name")
-    ]
+
+def get_product_codes_from_existing_prices(
+    proof: Proof, product_names: list[str]
+) -> dict[str, str]:
+    """Look up the existing (product) prices of the proof location with the same
+    product names, to get their product codes.
+
+    :param proof: the Proof instance (its location is used)
+    :param product_names: the predicted product names
+    :return: a lookup table matching product names and product codes. If
+        several product codes are found for the same product name, the last
+        one returned is kept (no guaranteed order).
+    """
     matching_prices = Price.objects.filter(
         product_name__in=product_names,
         location=proof.location,
         type=price_constants.TYPE_PRODUCT,
     )
-    # Using the prices data, create a lookup table matching product names
-    # and product codes
     product_lookup: dict[str, str] = {}
     for price in matching_prices:
         if (
@@ -279,24 +318,54 @@ def create_receipt_items_from_proof_prediction(
                 "Multiple products with the same name found: %s", price.product_name
             )
         product_lookup[price.product_name] = price.product_code
+    return product_lookup
+
+
+def create_receipt_items_from_proof_prediction(
+    proof: Proof, proof_prediction: ProofPrediction
+) -> list[ReceiptItem]:
+    """Create receipt items from a proof prediction containing receipt item
+    detections.
+    Also enriches the predicted items:
+    - product code: looks up Prices table for similar product name and location
+    - organic: for raw products (type=CATEGORY), if the location is organic only
+
+    :param proof: the Proof instance to associate the ReceiptItems with
+    :param proof_prediction: the ProofPrediction instance containing the
+        receipt items detections
+    :return: the list of ReceiptItem instances created
+    """
+    if (
+        proof_prediction.type
+        != proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
+    ):
+        logger.error(
+            "Proof prediction %s (type %s) is not a receipt extraction",
+            proof_prediction.id,
+            proof_prediction.type,
+        )
+        return []
+
+    predicted_items = proof_prediction.data.get("items", [])
+    # For every predicted item product name, look up a corresponding Price
+    product_names = [
+        item.get("product_name") for item in predicted_items if item.get("product_name")
+    ]
+    product_lookup = get_product_codes_from_existing_prices(proof, product_names)
 
     # raw/unbranded items (type=CATEGORY) rarely show enough detail on a
-    # receipt to detect they're organic, so if the shop itself is tagged as
-    # exclusively organic on OSM, trust that instead
-    location_osm_tag_organic_only = bool(
-        proof.location
-        and proof.location.has_osm_tag(location_constants.OSM_TAG_ORGANIC_ONLY)
-    )
+    # receipt to detect they're organic: trust the shop (if organic only)
+    location_is_organic_only = bool(proof.location and proof.location.is_organic_only)
 
     created = []
-    for index, predicted_item in enumerate(proof_prediction.data.get("items", [])):
+    for index, predicted_item in enumerate(predicted_items):
         # Check if we have a matching product code
         # for the predicted product name
         matching_product_code = product_lookup.get(predicted_item.get("product_name"))
         if matching_product_code:
             predicted_item["predicted_product_code"] = matching_product_code
 
-        if location_osm_tag_organic_only and predicted_item.get("type") == "CATEGORY":
+        if location_is_organic_only and predicted_item.get("type") == "CATEGORY":
             predicted_item["organic"] = True
 
         receipt_item = ReceiptItem.objects.create(
@@ -310,6 +379,82 @@ def create_receipt_items_from_proof_prediction(
         )
         created.append(receipt_item)
     return created
+
+
+# key set in the receipt extraction prediction data once its receipt items
+# are created: they are never created again (even if they are deleted)
+RECEIPT_ITEMS_CREATED_AT_KEY = "receipt_items_created_at"
+
+
+def get_receipt_extraction_prediction_to_process(
+    proof_id: int, lock: bool = False
+) -> ProofPrediction | None:
+    """Return the receipt extraction prediction of a proof, if its receipt
+    items still have to be created (it has items, and they were not created
+    yet).
+
+    :param proof_id: the proof id
+    :param lock: whether to lock the prediction row (inside a transaction)
+    :return: the ProofPrediction instance, or None
+    """
+    queryset = ProofPrediction.objects.filter(
+        proof_id=proof_id,
+        type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+    )
+    if lock:
+        queryset = queryset.select_for_update()
+    proof_prediction = queryset.first()
+    # no prediction yet, nothing extracted (no items, or the model failed),
+    # or items already created
+    if proof_prediction is None:
+        return None
+    data = proof_prediction.data or {}
+    if not data.get("items") or data.get(RECEIPT_ITEMS_CREATED_AT_KEY):
+        return None
+    return proof_prediction
+
+
+def create_receipt_items_if_missing(proof: Proof) -> list[ReceiptItem]:
+    """Create the receipt items of a receipt proof from its receipt extraction
+    prediction, once: if the proof is not a draft, and the items were not
+    created yet (flag in the prediction data, so that deleted items are not
+    created again).
+
+    Called at the end of the receipt extraction, and when a draft proof is
+    finalized (see proof_post_save_create_receipt_items_non_draft_proof):
+    the last one creates the items. Draft proofs have no location yet, so
+    waiting for the finalization allows the items to be enriched with it.
+
+    :param proof: the Proof instance
+    :return: the list of ReceiptItem instances created
+    """
+    # cheap check first (1 query): this runs on every save of a non-draft
+    # receipt
+    if get_receipt_extraction_prediction_to_process(proof.id) is None:
+        return []
+    with transaction.atomic():
+        # lock the prediction: concurrent calls (extraction & finalization)
+        # wait here, then see the flag set by the first one
+        proof_prediction = get_receipt_extraction_prediction_to_process(
+            proof.id, lock=True
+        )
+        if proof_prediction is None:
+            return []
+        # read the proof from DB: the instance can be outdated (async task
+        # started before the proof was finalized)
+        proof = Proof.all_objects.filter(id=proof.id, draft=False).first()
+        if proof is None:
+            return []
+        # copy: the items are enriched in place when creating the receipt
+        # items, keep the prediction data as is
+        data = copy.deepcopy(proof_prediction.data)
+        receipt_items = create_receipt_items_from_proof_prediction(
+            proof, proof_prediction
+        )
+        data[RECEIPT_ITEMS_CREATED_AT_KEY] = timezone.now().isoformat()
+        proof_prediction.data = data
+        proof_prediction.save(update_fields=["data"])
+    return receipt_items
 
 
 def run_and_save_receipt_extraction_prediction(
@@ -330,28 +475,41 @@ def run_and_save_receipt_extraction_prediction(
         logger.debug("Skipping proof %s, not of type RECEIPT", proof.id)
         return None
 
-    if ProofPrediction.objects.filter(
-        proof=proof, model_name=common_google.GEMINI_MODEL_NAME
-    ).exists():
+    if not proof.ready_for_llm_processing:
+        logger.debug("Skipping proof %s, not ready for LLM processing", proof.id)
+        return None
+
+    existing_predictions = ProofPrediction.objects.filter(
+        proof=proof, type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
+    )
+    if existing_predictions.exists():
         if overwrite:
-            logger.info("Overwriting existing type prediction for proof %s", proof.id)
-            ProofPrediction.objects.filter(
-                proof=proof, model_name=common_google.GEMINI_MODEL_NAME
-            ).delete()
+            logger.info(
+                "Overwriting existing receipt extraction prediction for proof %s",
+                proof.id,
+            )
+            existing_predictions.delete()
         else:
             logger.debug(
-                "Proof %s already has a prediction for model %s",
-                proof.id,
-                common_google.GEMINI_MODEL_NAME,
+                "Proof %s already has a receipt extraction prediction", proof.id
             )
             return None
 
     if image is None:
-        image = open_image_cv2(proof.file_path_full)
+        image = open_proof_image_cv2(proof)
+        if image is None:
+            return None
     # prediction may be None if the model failed to extract
     prediction = extract_from_receipt(image) or {}
     if prediction:
         prediction["schema_version"] = RECEIPT_SCHEMA_VERSION
+        # suggest locations, using the extracted store details
+        try:
+            prediction["predicted_locations"] = get_location_suggestions(
+                proof, prediction
+            )
+        except Exception as e:
+            logger.exception(e)
 
     try:
         proof_prediction = ProofPrediction.objects.create(
@@ -361,7 +519,8 @@ def run_and_save_receipt_extraction_prediction(
             model_version=common_google.GEMINI_MODEL_VERSION,
             data=prediction,
         )
-        create_receipt_items_from_proof_prediction(proof, proof_prediction)
+        # draft proofs: the items are created once the proof is finalized
+        create_receipt_items_if_missing(proof)
         return proof_prediction
     except Exception as e:
         logger.exception(e)

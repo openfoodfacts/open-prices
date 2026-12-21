@@ -3,7 +3,6 @@ import os
 from datetime import timedelta
 
 from django.conf import settings
-from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
@@ -22,6 +21,7 @@ from open_prices.common import (
 )
 from open_prices.locations import constants as location_constants
 from open_prices.locations.models import Location
+from open_prices.moderation.models import Flag
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs import validators as proof_validators
 from open_prices.users.models import User
@@ -63,7 +63,7 @@ class ProofQuerySet(models.QuerySet):
     def draft_to_delete(self):
         """
         Return draft proofs older than 1 hour.
-        Will be deleted in common.tasks.delete_old_draft_proofs_task
+        Deleted by the cleanup_draft_proofs command (every 5 minutes)
 
         Note: only works with 'all_objects' manager
         """
@@ -168,6 +168,7 @@ class Proof(models.Model):
     ]
     CREATE_FIELDS = UPDATE_FIELDS + [
         "location_id",  # extra field (optional)
+        "ready_for_llm_processing",  # can only be set on create
     ]
     FIX_PRICE_FIELDS = ["location", "date", "currency"]
     DUPLICATE_LOCATION_FIELDS = [
@@ -224,6 +225,11 @@ class Proof(models.Model):
         null=True,
     )
 
+    ready_for_llm_processing = models.BooleanField(
+        default=True,
+        help_text="Whether the LLM models (receipt extraction & anonymization, "
+        "price tag extraction) can run on the proof image (user choice).",
+    )
     ready_for_price_tag_validation = models.BooleanField(default=False)
 
     owner_consumption = models.BooleanField(blank=True, null=True)
@@ -239,7 +245,6 @@ class Proof(models.Model):
     source = models.CharField(blank=True, null=True)
 
     tags = ArrayField(base_field=models.CharField(), blank=True, default=list)
-    flags = GenericRelation("moderation.Flag", related_query_name="proof")
 
     created = models.DateTimeField(default=timezone.now)
     updated = models.DateTimeField(auto_now=True)
@@ -260,6 +265,14 @@ class Proof(models.Model):
         db_table = "proofs"
         verbose_name = "Proof"
         verbose_name_plural = "Proofs"
+        indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - id (primary key), image_md5_hash (db_index=True)
+            # - location (foreign key)
+            models.Index(fields=["owner"], name="proofs_owner_idx"),
+            models.Index(fields=["created"], name="proofs_created_idx"),
+            models.Index(fields=["price_count"], name="proofs_price_count_idx"),
+        ]
 
     def clean(self, *args, **kwargs):
         # store all ValidationError in a dict
@@ -330,6 +343,11 @@ class Proof(models.Model):
             return constants.KIND_CONSUMPTION
         return constants.KIND_COMMUNITY
 
+    @property
+    def flags(self):
+        # not a GenericRelation: flags must be kept when the proof is deleted
+        return Flag.objects.filter_by_content_object(self)
+
     def update_price_count(self):
         self.price_count = self.prices.count()
         self.save(update_fields=["price_count"])
@@ -352,7 +370,8 @@ class Proof(models.Model):
         if new_location:
             new_location.update_price_count()
 
-    def set_missing_fields_from_prices(self):
+    def set_missing_fields_from_prices(self) -> bool:
+        """Returns True if some fields were filled"""
         fields_to_update = list()
         if self.is_type_single_shop and self.prices.exists():
             for field in Proof.FIX_PRICE_FIELDS:
@@ -366,6 +385,9 @@ class Proof(models.Model):
                             continue
                         if field == "location":
                             location = self.prices.first().location
+                            if location.osm_id is None:
+                                # e.g. an ONLINE location: no OSM fields to copy
+                                continue
                             self.location_osm_id = location.osm_id
                             self.location_osm_type = location.osm_type
                             fields_to_update.extend(
@@ -384,6 +406,8 @@ class Proof(models.Model):
         if len(fields_to_update):
             self._change_reason = "Proof.set_missing_fields_from_prices() method"
             self.save()
+            return True
+        return False
 
     def set_tag(self, tag: str, save: bool = True):
         if tag not in self.tags:
@@ -429,19 +453,86 @@ def proof_post_create_run_ocr(sender, instance, created, **kwargs):
             )
 
 
-@receiver(signals.post_save, sender=Proof)
-def proof_post_create_run_ml_models(sender, instance, created, **kwargs):
-    """
-    After saving a proof in DB, run ML models on it.
-    - type prediction
-    - price tags extraction
-    """
-    if not settings.TESTING and settings.ENABLE_ML_PREDICTIONS:
-        if created:
-            # Import here to avoid circular imports
-            from open_prices.proofs.ml import run_and_save_proof_prediction
+def ml_predictions_enabled() -> bool:
+    """The ML models (proofs & price tags) run automatically, unless disabled
+    (tests, ENABLE_ML_PREDICTIONS setting)."""
+    return not settings.TESTING and settings.ENABLE_ML_PREDICTIONS
 
-            run_and_save_proof_prediction(proof=instance, run_async=True)
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_type_classification(sender, instance, created, **kwargs):
+    """
+    Run the proof type classification model (all proofs)
+    """
+    if ml_predictions_enabled() and created:
+        async_task(
+            "open_prices.proofs.ml.classification.run_and_save_proof_type_prediction",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PROOF_ML,
+        )
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_price_tag_detection(sender, instance, created, **kwargs):
+    """
+    Run the price tag detection model (price tag proofs)
+    The detected price tags then get their own ML models run
+    (see price_tag_post_create_run_ml_models)
+    """
+    if (
+        ml_predictions_enabled()
+        and created
+        and instance.type == proof_constants.TYPE_PRICE_TAG
+    ):
+        async_task(
+            "open_prices.proofs.ml.price_tags.run_and_save_price_tag_detection",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PRICE_TAG_ML,
+        )
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_receipt_anonymization(sender, instance, created, **kwargs):
+    """
+    Run the receipt anonymization model (draft receipt proofs only) (LLM)
+    The prediction contains PII data: it is deleted once the proof is not a
+    draft anymore (see
+    proof_post_save_delete_receipt_anonymization_prediction_non_draft_proof)
+    """
+    if (
+        ml_predictions_enabled()
+        and created
+        and instance.type == proof_constants.TYPE_RECEIPT
+        and instance.draft
+        and instance.ready_for_llm_processing
+    ):
+        async_task(
+            "open_prices.proofs.ml.receipt_anonymization.run_and_save_receipt_anonymization_prediction",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PROOF_ML,
+        )
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_create_run_receipt_extraction(sender, instance, created, **kwargs):
+    """
+    Run the receipt extraction model (receipt proofs) (LLM)
+    """
+    if (
+        ml_predictions_enabled()
+        and created
+        and instance.type == proof_constants.TYPE_RECEIPT
+        and instance.ready_for_llm_processing
+    ):
+        async_task(
+            "open_prices.proofs.ml.receipts.run_and_save_receipt_extraction_prediction",
+            image=None,
+            proof=instance,
+            group=constants.TASK_GROUP_PROOF_ML,
+        )
 
 
 @receiver(signals.post_save, sender=Proof)
@@ -457,6 +548,14 @@ def proof_post_save_update_prices(sender, instance, created, **kwargs):
                     setattr(price, field, getattr(instance, field))
                 price._change_reason = "Proof.update_location() method"
                 price.save()
+
+
+@receiver(signals.pre_delete, sender=Proof)
+def proof_pre_delete_close_flags(sender, instance, **kwargs):
+    """
+    Keep the flags (moderation history), but close the open ones
+    """
+    instance.flags.close()
 
 
 @receiver(signals.post_delete, sender=Proof)
@@ -553,6 +652,24 @@ def proof_post_save_delete_receipt_anonymization_prediction_non_draft_proof(
             proof=instance,
             type=proof_constants.PROOF_PREDICTION_RECEIPT_ANONYMIZATION_TYPE,
         ).delete()
+
+
+@receiver(signals.post_save, sender=Proof)
+def proof_post_save_create_receipt_items_non_draft_proof(
+    sender, instance, created, **kwargs
+):
+    """Create the receipt items once the proof is not in draft mode anymore
+    (if the receipt extraction is already done), now that its location is
+    known (see create_receipt_items_if_missing)."""
+    if (
+        not created
+        and instance.draft is False
+        and instance.type == proof_constants.TYPE_RECEIPT
+    ):
+        # Import here to avoid circular imports
+        from open_prices.proofs.ml.receipts import create_receipt_items_if_missing
+
+        create_receipt_items_if_missing(instance)
 
 
 @receiver(signals.post_save, sender=ProofPrediction)
@@ -697,6 +814,13 @@ class PriceTag(models.Model):
         return False
 
     def get_prediction_from_type(self, type: str):
+        # use the prefetched predictions if available (avoids 1 query per call)
+        if "predictions" in getattr(self, "_prefetched_objects_cache", {}):
+            return min(
+                (p for p in self.predictions.all() if p.type == type),
+                key=lambda p: p.id,
+                default=None,
+            )
         return self.predictions.filter(type=type).first()
 
     def update_tags(self):
@@ -785,11 +909,11 @@ def price_tag_post_save_generate_image(sender, instance, created, **kwargs):
 @receiver(signals.post_save, sender=PriceTag)
 def price_tag_post_create_run_ml_models(sender, instance, created, **kwargs):
     """
-    Run price tag ML models (classification & extraction)
+    Run price tag ML models (classification & extraction (LLM))
     - for all price tags: created manually by a user,
     or automatically from a proof prediction (detection)
     """
-    if not settings.TESTING:
+    if ml_predictions_enabled():
         if created:
             async_task(
                 "open_prices.proofs.ml.price_tags.run_and_save_price_tag_classification_from_id",
@@ -803,11 +927,13 @@ def price_tag_post_create_run_ml_models(sender, instance, created, **kwargs):
             # to extract on these image crops: either the price tag is too blurry or
             # the crop is not actually a price tag.
             # Now it is done in parallel.
-            async_task(
-                "open_prices.proofs.ml.price_tags.run_and_save_price_tag_extraction_from_id",
-                instance.id,
-                group=constants.TASK_GROUP_PRICE_TAG_ML,
-            )
+            # The extraction is an LLM: skipped if the user opted out
+            if instance.proof.ready_for_llm_processing:
+                async_task(
+                    "open_prices.proofs.ml.price_tags.run_and_save_price_tag_extraction_from_id",
+                    instance.id,
+                    group=constants.TASK_GROUP_PRICE_TAG_ML,
+                )
 
 
 @receiver(signals.post_delete, sender=PriceTag)
@@ -964,11 +1090,11 @@ class ReceiptItem(models.Model):
     )
     predicted_data = models.JSONField(
         null=False,
-        blank=False,
+        blank=True,
         help_text="A dict representing the predicted data of the receipt item. For example the product name, the price etc.",
         default=dict,
     )
-    status = models.CharField(
+    status = models.IntegerField(
         choices=proof_constants.RECEIPT_ITEM_STATUS_CHOICES,
         null=True,
         blank=True,
@@ -995,6 +1121,23 @@ class ReceiptItem(models.Model):
         db_table = "receipt_items"
         verbose_name = "Receipt Item"
         verbose_name_plural = "Receipt Items"
+
+    def clean(self, *args, **kwargs):
+        # store all ValidationError in a dict
+        validation_errors = utils.merge_validation_errors(
+            proof_validators.validate_receipt_item_relationship_rules(self),
+        )
+        # return
+        if bool(validation_errors):
+            raise ValidationError(validation_errors)
+        super().clean(*args, **kwargs)
+
+    def save(self, *args, **kwargs):
+        """
+        - run validations
+        """
+        self.full_clean()
+        super().save(*args, **kwargs)
 
     def get_predicted_price(self):
         return self.predicted_data.get("price")

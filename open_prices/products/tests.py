@@ -1,17 +1,25 @@
+import datetime
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
-from openfoodfacts import Flavor
+from openfoodfacts import APIVersion, Flavor
+from openfoodfacts.redis import ProductUpdateEvent
 
+from open_prices.common import openfoodfacts as common_openfoodfacts
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
 from open_prices.prices.factories import PriceFactory
 from open_prices.products import constants as product_constants
 from open_prices.products.factories import ProductFactory
+from open_prices.products.management.commands.run_update_listener import (
+    UpdateListener,
+)
 from open_prices.products.models import Product
 from open_prices.products.tasks import (
     fetch_and_save_data_from_openfoodfacts,
@@ -19,6 +27,8 @@ from open_prices.products.tasks import (
 )
 from open_prices.proofs.factories import ProofFactory
 from open_prices.users.factories import UserFactory
+
+UPDATE_LISTENER_MODULE = "open_prices.products.management.commands.run_update_listener"
 
 PRODUCT_OFF = {
     "code": "3017620425035",
@@ -72,6 +82,19 @@ LOCATION_ONLINE_DECATHLON = {
     "website_url": "https://www.decathlon.fr",
     "price_count": 15,
 }
+
+
+class ProductIndexTest(TestCase):
+    def test_code_has_a_single_unique_constraint(self):
+        # see migration 0012: the name must be the one Django generates
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "products")
+        code_unique = [
+            name
+            for name, c in constraints.items()
+            if c["unique"] and c["columns"] == ["code"]
+        ]
+        self.assertEqual(code_unique, ["products_code_key"])
 
 
 class ProductModelSaveTest(TransactionTestCase):
@@ -144,51 +167,23 @@ class ProductQuerySetTest(TestCase):
         self.assertEqual(product.price_count, 1)
 
     def test_to_update_in_sync_task(self):
-        last_synced = timezone.now() - timezone.timedelta(days=1)
-        ProductFactory(
-            code="0123456789102", source=Flavor.off, source_last_synced=last_synced
-        )
+        ProductFactory(code="0123456789102", source=Flavor.off)
         ProductFactory(code="0123456789103", source=Flavor.obf)
-        # no source (created in Open Prices before OFF) & never synced
         self.assertEqual(
-            Product.objects.to_update_in_sync_task(
-                code=self.product_without_price.code,
-                flavor=Flavor.off,
-                product_source_last_modified=timezone.now(),
-            ).count(),
-            1,
-        )
-        # same flavor, modified since the last sync
-        self.assertEqual(
-            Product.objects.to_update_in_sync_task(
-                code="0123456789102",
-                flavor=Flavor.off,
-                product_source_last_modified=timezone.now(),
-            ).count(),
-            1,
-        )
-        # same flavor, not modified since the last sync
-        self.assertEqual(
-            Product.objects.to_update_in_sync_task(
-                code="0123456789102",
-                flavor=Flavor.off,
-                product_source_last_modified=last_synced,
-            ).count(),
-            0,
-        )
-        # same flavor, force update (no product_source_last_modified)
-        self.assertEqual(
-            Product.objects.to_update_in_sync_task(
-                code="0123456789102", flavor=Flavor.off
-            ).count(),
-            1,
-        )
-        # other flavor
-        self.assertEqual(
-            Product.objects.to_update_in_sync_task(
-                code="0123456789103", flavor=Flavor.off
-            ).count(),
-            0,
+            set(
+                Product.objects.to_update_in_sync_task(
+                    codes=[
+                        # no source (created in Open Prices before OFF)
+                        self.product_without_price.code,
+                        # same flavor
+                        "0123456789102",
+                        # other flavor
+                        "0123456789103",
+                    ],
+                    flavor=Flavor.off,
+                ).values_list("code", flat=True)
+            ),
+            {self.product_without_price.code, "0123456789102"},
         )
 
 
@@ -225,6 +220,100 @@ class ProductPropertyTest(TestCase):
             owner=cls.user.user_id,
         )
 
+    def test_with_counts_fields(self):
+        self.assertEqual(
+            set(Product.objects.with_counts().query.annotations),
+            {f"{field}_annotated" for field in Product.COUNT_FIELDS},
+        )
+
+    def test_with_counts(self):
+        product = Product.objects.with_counts().get(id=self.product.id)
+        self.assertEqual(product.price_count_annotated, 2)
+        self.assertEqual(product.price_currency_count_annotated, 2)
+        self.assertEqual(product.location_count_annotated, 1)  # online: no location
+        self.assertEqual(product.location_type_osm_country_count_annotated, 1)
+        self.assertEqual(product.user_count_annotated, 1)
+        self.assertEqual(product.proof_count_annotated, 1)
+        product_without_price = ProductFactory(code="0123456789101")
+        product = Product.objects.with_counts().get(id=product_without_price.id)
+        self.assertEqual(product.price_count_annotated, 0)
+        self.assertEqual(product.proof_count_annotated, 0)
+
+    def test_update_task(self):
+        product_without_price = ProductFactory(code="0123456789101")
+        product_with_deleted_prices = ProductFactory(code="0123456789102")
+        PriceFactory(
+            product_code=product_with_deleted_prices.code,
+            price=3.0,
+            owner=self.user.user_id,
+        )
+        Product.update_task()
+        # the price post_delete signal only decrements price_count
+        product_with_deleted_prices.prices.all().delete()
+        product_with_deleted_prices.refresh_from_db()
+        self.assertEqual(product_with_deleted_prices.price_count, 0)
+        self.assertEqual(product_with_deleted_prices.user_count, 1)  # stale
+        # wrong counts
+        Product.objects.filter(id=self.product.id).update(
+            **{field: 99 for field in Product.COUNT_FIELDS}
+        )
+        # update_task() should fix all counts
+        updated_count = Product.update_task()
+        self.assertEqual(updated_count, 2)
+        self.assertFalse(  # skipped
+            Product.objects.for_update_task()
+            .filter(id=product_without_price.id)
+            .exists()
+        )
+        self.product.refresh_from_db()
+        self.assertEqual(
+            {field: getattr(self.product, field) for field in Product.COUNT_FIELDS},
+            {
+                "price_count": 2,
+                "price_currency_count": 2,
+                "location_count": 1,
+                "location_type_osm_country_count": 1,
+                "user_count": 1,
+                "proof_count": 1,
+            },
+        )
+        product_with_deleted_prices.refresh_from_db()
+        self.assertEqual(
+            {
+                getattr(product_with_deleted_prices, field)
+                for field in Product.COUNT_FIELDS
+            },
+            {0},
+        )
+        # nothing to update anymore
+        self.assertEqual(Product.update_task(), 0)
+
+    def test_update_counts(self):
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.price_count, 2)  # price signals
+        self.assertEqual(self.product.proof_count, 0)
+        # update_counts() should fix all counts
+        self.product.update_counts()
+        self.product.refresh_from_db()
+        self.assertEqual(
+            {field: getattr(self.product, field) for field in Product.COUNT_FIELDS},
+            {
+                "price_count": 2,
+                "price_currency_count": 2,
+                "location_count": 1,  # online: no location
+                "location_type_osm_country_count": 1,
+                "user_count": 1,
+                "proof_count": 1,
+            },
+        )
+        # bulk delete prices to skip signals
+        self.product.prices.all().delete()
+        self.product.update_counts()
+        self.product.refresh_from_db()
+        self.assertEqual(
+            {getattr(self.product, field) for field in Product.COUNT_FIELDS}, {0}
+        )
+
     def test_price__min(self):
         self.assertEqual(self.product.price__min(), 1.0)
         self.assertEqual(self.product.price__min(exclude_discounted=True), 2.0)
@@ -256,46 +345,6 @@ class ProductPropertyTest(TestCase):
                 "price__avg": Decimal("2.00"),
             },
         )
-
-    def test_update_price_count(self):
-        self.product.refresh_from_db()
-        self.assertEqual(self.product.price_count, 2)  # price signals
-        self.assertEqual(self.product.price_currency_count, 0)
-        # update_price_count() should fix price counts
-        self.product.update_price_count()
-        self.assertEqual(self.product.price_count, 2)
-        self.assertEqual(self.product.price_currency_count, 2)
-        # bulk delete prices to skip signals
-        self.product.prices.all().delete()
-        self.assertEqual(self.product.price_count, 2)  # should be 0
-        self.assertEqual(self.product.price_currency_count, 2)  # should be 0
-        # update_price_count() should fix price counts
-        self.product.update_price_count()
-        self.assertEqual(self.product.price_count, 0)  # all deleted
-        self.assertEqual(self.product.price_currency_count, 0)
-
-    def test_update_location_count(self):
-        self.product.refresh_from_db()
-        self.assertEqual(self.product.location_count, 0)
-        self.assertEqual(self.product.location_type_osm_country_count, 0)
-        # update_location_count() should fix location counts
-        self.product.update_location_count()
-        self.assertEqual(self.product.location_count, 1)
-        self.assertEqual(self.product.location_type_osm_country_count, 1)
-
-    def test_update_user_count(self):
-        self.product.refresh_from_db()
-        self.assertEqual(self.product.user_count, 0)
-        # update_user_count() should fix user counts
-        self.product.update_user_count()
-        self.assertEqual(self.product.user_count, 1)
-
-    def test_update_proof_count(self):
-        self.product.refresh_from_db()
-        self.assertEqual(self.product.proof_count, 0)
-        # update_proof_count() should fix proof counts
-        self.product.update_proof_count()
-        self.assertEqual(self.product.proof_count, 1)
 
 
 class TestProcessUpdate(TestCase):
@@ -377,6 +426,30 @@ class TestProcessUpdate(TestCase):
         self.assertGreater(create_product.source_last_synced, before)
         self.assertLess(create_product.source_last_synced, after)
 
+    @patch("open_prices.common.openfoodfacts.get_product")
+    def test_process_update_resets_missing_fields(self, mock_get_product):
+        # e.g. a food product moved to OBF: the food fields are gone
+        code = "1234567891012"
+        ProductFactory(
+            code=code,
+            source=Flavor.off,
+            categories_tags=["en:apples"],
+            nutriscore_grade="a",
+            nova_group=1,
+            unique_scans_n=42,
+        )
+        mock_get_product.return_value = {"code": code, "product_name": "Shampoo"}
+
+        process_update(code, Flavor.obf)
+
+        product = Product.objects.get(code=code)
+        self.assertEqual(product.product_name, "Shampoo")
+        self.assertEqual(product.source, Flavor.obf)
+        self.assertEqual(product.categories_tags, [])
+        self.assertIsNone(product.nutriscore_grade)
+        self.assertIsNone(product.nova_group)
+        self.assertEqual(product.unique_scans_n, 0)
+
 
 class FetchAndSaveDataFromOpenFoodFactsTest(TestCase):
     @patch("open_prices.common.openfoodfacts.get_product")
@@ -397,6 +470,149 @@ class FetchAndSaveDataFromOpenFoodFactsTest(TestCase):
         self.assertEqual(product.product_name, "Test Product")
         self.assertEqual(product.source, Flavor.off)
         self.assertEqual(product.price_count, 1)
+
+
+class UpdateListenerTest(TestCase):
+    def setUp(self):
+        self.listener = UpdateListener(
+            redis_client=None,
+            redis_latest_id_key="test",
+            product_updates_stream_name="product_updates",
+        )
+
+    def build_event(self, action: str) -> ProductUpdateEvent:
+        return ProductUpdateEvent(
+            id="1700000000000-0",
+            stream="product_updates",
+            # old event: no 2s wait before processing
+            timestamp=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+            code="0123456789100",
+            flavor="off",
+            user_id="test",
+            action=action,
+            comment="",
+            product_type="beauty",
+        )
+
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_delete")
+    @patch(f"{UPDATE_LISTENER_MODULE}.process_update")
+    def test_process_redis_update(self, mock_process_update, mock_process_delete):
+        for action in ["created", "updated"]:
+            with self.subTest(action=action):
+                mock_process_update.reset_mock()
+                self.listener.process_redis_update(self.build_event(action))
+                mock_process_update.assert_called_once_with("0123456789100", Flavor.obf)
+                mock_process_delete.assert_not_called()
+        with self.subTest(action="deleted"):
+            mock_process_update.reset_mock()
+            self.listener.process_redis_update(self.build_event("deleted"))
+            mock_process_delete.assert_called_once_with("0123456789100", Flavor.obf)
+            mock_process_update.assert_not_called()
+        with self.subTest(action="archived"):
+            mock_process_delete.reset_mock()
+            self.listener.process_redis_update(self.build_event("archived"))
+            mock_process_update.assert_not_called()
+            mock_process_delete.assert_not_called()
+
+
+class GetProductTest(TestCase):
+    @patch("open_prices.common.openfoodfacts.API")
+    def test_get_product_only_requests_needed_fields(self, mock_api):
+        common_openfoodfacts.get_product("0123456789100", Flavor.obf)
+
+        # API v3.5: same product schema as the JSONL exports
+        self.assertEqual(mock_api.call_args.kwargs["version"], APIVersion.v3_5)
+        mock_api.return_value.product.get.assert_called_once_with(
+            "0123456789100", fields=common_openfoodfacts.OFF_API_FIELDS
+        )
+        # renamed fields are requested with their recent name
+        self.assertIn("environmental_score_grade", common_openfoodfacts.OFF_API_FIELDS)
+        self.assertNotIn("ecoscore_grade", common_openfoodfacts.OFF_API_FIELDS)
+
+    @patch("open_prices.common.openfoodfacts.API")
+    def test_get_product_dict_not_found(self, mock_api):
+        # the OFF API v3.5 returns a 404 for unknown & invalid barcodes
+        # (the openfoodfacts library then returns None)
+        mock_api.return_value.product.get.return_value = None
+
+        self.assertEqual(common_openfoodfacts.get_product_dict("0123456789100"), {})
+
+
+class BuildProductDictTest(TestCase):
+    def test_build_product_dict_environmental_score_grade(self):
+        # recent product schema (API v3.5 & JSONL exports)
+        product_dict = common_openfoodfacts.build_product_dict(
+            {"code": "0123456789100", "environmental_score_grade": "b"}, Flavor.off
+        )
+        self.assertEqual(product_dict["ecoscore_grade"], "b")
+        self.assertNotIn("environmental_score_grade", product_dict)
+        # both names: the recent one wins
+        product_dict = common_openfoodfacts.build_product_dict(
+            {
+                "code": "0123456789100",
+                "ecoscore_grade": "c",
+                "environmental_score_grade": "b",
+            },
+            Flavor.off,
+        )
+        self.assertEqual(product_dict["ecoscore_grade"], "b")
+
+    def test_build_product_dict_ecoscore_grade(self):
+        # old product schema
+        product_dict = common_openfoodfacts.build_product_dict(
+            {"code": "0123456789100", "ecoscore_grade": "c"}, Flavor.off
+        )
+        self.assertEqual(product_dict["ecoscore_grade"], "c")
+        # missing: reset to the default value
+        product_dict = common_openfoodfacts.build_product_dict(
+            {"code": "0123456789100"}, Flavor.off
+        )
+        self.assertIsNone(product_dict["ecoscore_grade"])
+
+    def test_build_product_dict_brands_tags(self):
+        # brands_tags are kept as is (with the "xx:" prefix in the recent schema)
+        product_dict = common_openfoodfacts.build_product_dict(
+            {
+                "code": "0123456789100",
+                "brands": "Albert Heijn",
+                "brands_tags": ["xx:albert-heijn"],
+            },
+            Flavor.off,
+        )
+        self.assertEqual(product_dict["brands_tags"], ["xx:albert-heijn"])
+
+    def test_build_product_dict_removes_nul_characters(self):
+        # PostgreSQL rejects the NUL characters (found in some OxF products)
+        product_dict = common_openfoodfacts.build_product_dict(
+            {
+                "code": "0123456789100",
+                "product_name": "Yum\x00 Yum",
+                "brands_tags": ["xx:yum\x00-yum"],
+                "product_quantity": 100,
+            },
+            Flavor.off,
+        )
+        self.assertEqual(product_dict["product_name"], "Yum Yum")
+        self.assertEqual(product_dict["brands_tags"], ["xx:yum-yum"])
+        self.assertEqual(product_dict["product_quantity"], 100)
+
+    def test_build_product_dict_unescapes_html_entities(self):
+        # Product Opener stores the text fields HTML-encoded (", <, >)
+        product_dict = common_openfoodfacts.build_product_dict(
+            {
+                "code": "8712566121496",
+                "product_name": "Fond &quot;Du Chef&quot; Vegetable",
+                "quantity": "&lt;100 g &amp; &gt;50 g",
+                "categories_tags": ["en:&quot;Vegetable&quot; broth stocks"],
+            },
+            Flavor.off,
+        )
+        self.assertEqual(product_dict["product_name"], 'Fond "Du Chef" Vegetable')
+        # "&" is not encoded by Product Opener: "&amp;" is left as is
+        self.assertEqual(product_dict["quantity"], "<100 g &amp; >50 g")
+        self.assertEqual(
+            product_dict["categories_tags"], ['en:"Vegetable" broth stocks']
+        )
 
 
 class TestProductModel(TestCase):
@@ -453,3 +669,84 @@ class TestProductModel(TestCase):
             )
         )
         self.assertEqual(len(results), 11)
+
+
+@patch(
+    "open_prices.products.management.commands.import_product_db.import_product_db",
+    return_value={"added": 1, "updated": 2},
+)
+class ImportProductDbCommandTest(TestCase):
+    def test_import_product_db_default(self, mock_import_product_db):
+        call_command("import_product_db")
+        mock_import_product_db.assert_called_once_with(
+            flavor=Flavor.off,
+            obsolete=False,
+            force_update=False,
+            batch_size=1000,
+            stream=True,
+        )
+
+    def test_import_product_db_options(self, mock_import_product_db):
+        call_command(
+            "import_product_db",
+            "--flavor=off",
+            "--obsolete",
+            "--force-update",
+            "--batch-size=10",
+            "--download",
+        )
+        mock_import_product_db.assert_called_once_with(
+            flavor=Flavor.off,
+            obsolete=True,
+            force_update=True,
+            batch_size=10,
+            stream=False,
+        )
+
+    def test_import_product_db_all(self, mock_import_product_db):
+        call_command("import_product_db", "--flavor=all", "--force-update")
+        self.assertEqual(
+            mock_import_product_db.call_args_list,
+            [
+                call(
+                    flavor=flavor,
+                    obsolete=obsolete,
+                    force_update=True,
+                    batch_size=1000,
+                    stream=True,
+                )
+                for flavor, obsolete in [
+                    (Flavor.opff, False),
+                    (Flavor.obf, False),
+                    (Flavor.opf, False),
+                    (Flavor.off, False),
+                    (Flavor.off, True),
+                ]
+            ],
+        )
+
+    def test_import_product_db_invalid_options(self, mock_import_product_db):
+        with self.assertRaises(CommandError):
+            call_command("import_product_db", "--flavor=opff", "--obsolete")
+        with self.assertRaises(CommandError):
+            call_command("import_product_db", "--batch-size=0")
+        with self.assertRaises(CommandError):
+            call_command("import_product_db", "--flavor=off-pro")
+        mock_import_product_db.assert_not_called()
+
+    def test_import_product_db_vacuum(self, mock_import_product_db):
+        # VACUUM can't run inside a transaction block (the TestCase one)
+        with patch(
+            "open_prices.products.management.commands.import_product_db.connection"
+        ) as mock_connection:
+            call_command("import_product_db", "--flavor=opf", "--vacuum")
+        cursor = mock_connection.cursor.return_value.__enter__.return_value
+        cursor.execute.assert_called_once_with("VACUUM ANALYZE products")
+
+
+class UpdateProductCountsCommandTest(TestCase):
+    def test_update_product_counts(self):
+        with patch.object(Product, "update_task", return_value=3) as mock_update_task:
+            result = call_command("update_product_counts")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "3 products updated")

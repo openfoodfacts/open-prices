@@ -1,15 +1,72 @@
-# .github/workflows/auto-author-assign.yml
-name: 'Auto Author Assign'
+# Step 2/2 of the pull request automations (see label-collect.yml)
+# Assign the author to their pull request (unless it is already assigned,
+# or the author is a bot).
+# Runs on workflow_run (from the default branch, with a write token)
+# instead of pull_request_target: no PR code is checked out or run,
+# and the artifact content is treated as untrusted (validated below).
+# https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
 
+name: "Auto Author Assign"
 on:
-  pull_request_target:
-    types: [opened, reopened]
+  workflow_run:
+    workflows: ["Pull Request (collect)"]
+    types: [completed]
 
-permissions:
-  pull-requests: write
+permissions: {}
 
 jobs:
   assign-author:
+    name: Assign author
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-slim
+    permissions:
+      actions: read  # download the artifact from the collect run
+      pull-requests: write
+
     steps:
-      - uses: toshimaru/auto-author-assign@v3.1.1
+    # outside the workspace: keep untrusted artifact files away from later steps
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: pr-number
+        path: ${{ runner.temp }}/pr-artifact
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    # the artifact comes from PR code: check the number is an integer,
+    # and that this PR's head is the commit the collect run ran on
+    # (skip if not: faked number, or a newer push that will run again)
+    - name: Validate PR number
+      id: pr
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      run: |
+        PR_NUMBER=$(cat "$RUNNER_TEMP/pr-artifact/pr-number.txt")
+        if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+          echo "Invalid PR number: $PR_NUMBER"
+          exit 1
+        fi
+        PR_HEAD_SHA=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha)
+        if [ "$PR_HEAD_SHA" != "$RUN_HEAD_SHA" ]; then
+          echo "::notice::PR #$PR_NUMBER head ($PR_HEAD_SHA) != run head ($RUN_HEAD_SHA), skipping"
+          exit 0
+        fi
+        echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+    - name: Assign author
+      if: steps.pr.outputs.number != ''
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ steps.pr.outputs.number }}
+      run: |
+        read -r AUTHOR AUTHOR_TYPE ASSIGNEES_COUNT < <(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[.user.login, .user.type, (.assignees | length)] | @tsv')
+        if [ "$ASSIGNEES_COUNT" -gt 0 ]; then
+          echo "PR #$PR_NUMBER is already assigned, skipping"
+          exit 0
+        fi
+        if [ "$AUTHOR_TYPE" = "Bot" ]; then
+          echo "PR #$PR_NUMBER author @$AUTHOR is a bot, skipping"
+          exit 0
+        fi
+        gh api --method POST "repos/$REPO/issues/$PR_NUMBER/assignees" -f "assignees[]=$AUTHOR" --silent
+        echo "Assigned @$AUTHOR to PR #$PR_NUMBER"

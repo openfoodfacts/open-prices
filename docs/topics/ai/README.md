@@ -10,10 +10,18 @@ Documentation on the machine learning models and prediction pipelines used in Op
 | Price tag classification | predicts the price tag quality (invalid, medium, high) | each price tag | Triton (`price_tag_classification`) | `PriceTagPrediction` (`PRICE_TAG_CLF`) | [Hugging Face](https://huggingface.co/openfoodfacts/price-tag-classification) |
 | Price tag extraction | extracts the product, price, discount... | each price tag (including invalid ones, temporarily) | Gemini | `PriceTagPrediction` (`PRICE_TAG_EXTRACTION`) | |
 | Price tag extraction (WIP) | same as above, with a fine-tuned Qwen3 model (to replace Gemini) | | | | WIP, not integrated yet. [Hugging Face](https://huggingface.co/openfoodfacts/price-tag-extractor) |
-| Receipt extraction | extracts the shop, date & items | `RECEIPT` proofs | Gemini | `ProofPrediction` (`RECEIPT_EXTRACTION`) | |
+| Receipt extraction | extracts the shop, date, total, printed article count & items (schema 2.2, image resized to 2048px, & sent with the `ULTRA_HIGH` media resolution if tall (height/width ≥ 2.5): long receipts are hard to read otherwise). Then suggests locations (`predicted_locations`: the locations of the user's previous receipts, ranked by similarity with the extracted shop name & address), and creates the receipt items (for draft proofs: once finalized) | `RECEIPT` proofs | Gemini | `ProofPrediction` (`RECEIPT_EXTRACTION`) | [Benchmark](https://github.com/openfoodfacts/open-prices/wiki/Benchmark-receipt-metadata-prediction) |
 | Receipt anonymization | detects personal info (names, fidelity card ids) to hide with black boxes | `RECEIPT` proofs (draft only) | PaddleOCR + LLM (OpenAI-compatible API) | `ProofPrediction` (`RECEIPT_ANONYMIZATION`), deleted once the proof is no longer a draft | |
 
-All models run asynchronously (Django Q tasks) when a proof is created (or when a price tag is added manually). On proof creation, they can be disabled with `ENABLE_ML_PREDICTIONS` (and OCR with `ENABLE_OCR`).
+All models run asynchronously (Django Q tasks) when a proof is created (or when a price tag is added manually). They can be disabled with `ENABLE_ML_PREDICTIONS` (proofs & price tags, disabled by default in local dev), and OCR with `ENABLE_OCR`. The `run_ml_models` command ignores these settings.
+
+## LLM opt-out
+
+Users can choose that their proofs are not processed by the LLMs (external providers): the `Proof.ready_for_llm_processing` field, set by the client on upload (default: `True`, can't be changed afterwards).
+
+- When `False`, the LLM models are skipped: receipt extraction, receipt anonymization & price tag extraction (also the re-extraction when a price tag bounding box is updated, and the `run_ml_models` command). The functions running them also check the field. Our own models (Triton) still run
+- Draft proofs (AI-assisted upload) can't be uploaded with `ready_for_llm_processing=false`
+- `ready_for_price_tag_validation` can't be set either: the community validation relies on the price tag extraction
 
 The code lives in `open_prices/proofs/ml/` (and [openfoodfacts-python](https://github.com/openfoodfacts/openfoodfacts-python))
 

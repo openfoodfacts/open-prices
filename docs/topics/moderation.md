@@ -32,9 +32,11 @@ A few contributors have moderation rights (`is_moderator` on the `User`, set via
 
 Before editing or deleting an object, moderators can check its [History](history.md).
 
+When a flagged `Price` or `Proof` is deleted, its flags are kept (moderation history): the open ones are closed, and their `object_id` now points to a deleted object.
+
 ## Automated rules 🤖
 
-Some moderation runs automatically, as scheduled tasks (see `open_prices/common/tasks.py`):
+Some moderation runs automatically, as scheduled management commands (see `open_prices/common/scheduled_commands.py`):
 
 - **price outliers** (daily): prices that are much higher or lower than the product's median get a `WRONG_PRICE_VALUE` flag, with `source="outlier-detection"`. See [Price outlier detection](outlier-detection.md)
 - **barcode cleanup** (daily): for products with a long (> 13 digits) or invalid barcode, unknown to Open Food Facts, prices created through the price tag validation workflows are deleted. The product is then deleted if it has no prices left

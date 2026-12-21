@@ -21,15 +21,43 @@ from django_q.tasks import async_task
 from simple_history.models import HistoricalRecords
 
 from open_prices.common import constants, history, utils
+from open_prices.common.counts import (
+    CountsQuerySetMixin,
+    bulk_update_counts,
+    update_counts,
+)
 from open_prices.common.utils import truncate_decimal
 from open_prices.locations import constants as location_constants
 from open_prices.locations import utils as location_utils
 from open_prices.locations import validators as location_validators
 
 
-class LocationQuerySet(models.QuerySet):
+class LocationQuerySet(CountsQuerySetMixin, models.QuerySet):
     def has_type_osm(self):
         return self.filter(type=location_constants.TYPE_OSM)
+
+    def with_counts(self):
+        """
+        All the COUNT_FIELDS, annotated as "<count field>_annotated"
+        """
+        from open_prices.prices.models import Price
+        from open_prices.proofs.models import Proof
+
+        return self.annotate_counts(
+            related_model=Price,
+            related_field="location",
+            counts={
+                "price_count": Count("id"),
+                "product_count": Count("product_id", distinct=True),
+            },
+        ).annotate_counts(
+            related_model=Proof,  # drafts excluded
+            related_field="location",
+            counts={
+                "user_count": Count("owner", distinct=True),
+                "proof_count": Count("id"),
+            },
+        )
 
     def has_type_online(self):
         return self.filter(type=location_constants.TYPE_ONLINE)
@@ -42,6 +70,21 @@ class LocationQuerySet(models.QuerySet):
 
     def has_prices(self):
         return self.filter(price_count__gt=0)
+
+    def get_existing(self, data: dict):
+        """
+        Return the Location matching the unique constraint fields of `data`
+        (OSM: osm_id & osm_type, ONLINE: website_url), or None
+        """
+        if data.get("type") == location_constants.TYPE_OSM:
+            lookup = {"osm_id": data.get("osm_id"), "osm_type": data.get("osm_type")}
+        elif data.get("type") == location_constants.TYPE_ONLINE:
+            lookup = {"website_url": data.get("website_url")}
+        else:
+            return None
+        if not all(lookup.values()):
+            return None
+        return self.filter(type=data["type"], **lookup).first()
 
     def with_stats(self):
         return self.prefetch_related("prices").annotate(
@@ -230,6 +273,13 @@ class Location(models.Model):
                 condition=Q(type=location_constants.TYPE_ONLINE),
             ),
         ]
+        indexes = [
+            # not listed here: the indexes Django creates from the fields
+            # - id (primary key)
+            # (the unique constraints above are also indexes)
+            models.Index(fields=["price_count"], name="locations_price_count_idx"),
+            models.Index(fields=["created"], name="locations_created_idx"),
+        ]
         verbose_name = "Location"
         verbose_name_plural = "Locations"
 
@@ -263,16 +313,26 @@ class Location(models.Model):
             raise ValidationError(validation_errors)
         super().clean(*args, **kwargs)
 
-    def save(self, *args, **kwargs):
+    def normalize_fields(self):
         """
         - OSM: cleanup lat/lon fields
         - ONLINE: cleanup URL fields
-        - run validations
         """
         if self.type == location_constants.TYPE_OSM:
             self.truncate_lat_lon()
         elif self.type == location_constants.TYPE_ONLINE:
             self.cleanup_url()
+
+    def clean_fields(self, *args, **kwargs):
+        # normalize first, so that the field validations & the unique constraint
+        # checks (also run by the admin form) apply to the values that will be saved
+        self.normalize_fields()
+        super().clean_fields(*args, **kwargs)
+
+    def save(self, *args, **kwargs):
+        """
+        - run validations (normalize fields first, see clean_fields)
+        """
         self.full_clean()
         super().save(*args, **kwargs)
 
@@ -280,12 +340,9 @@ class Location(models.Model):
     def update_task(cls):
         """
         - Update location field counts
+        - Only the locations with changed counts are updated
         """
-        for location in cls.objects.all():
-            location.update_price_count()
-            location.update_user_count()
-            location.update_product_count()
-            location.update_proof_count()
+        return bulk_update_counts(cls.objects.with_counts(), cls.COUNT_FIELDS)
 
     @property
     def is_type_osm(self) -> bool:
@@ -308,6 +365,15 @@ class Location(models.Model):
     def has_osm_tag(self, tag: str) -> bool:
         return tag in self.osm_tags
 
+    @property
+    def is_organic_only(self) -> bool:
+        """
+        True if the shop is tagged as exclusively organic on OSM.
+        Used by the AI predictions (receipts & price tags) to mark the raw
+        products (type=CATEGORY) as organic.
+        """
+        return self.has_osm_tag(location_constants.OSM_TAG_ORGANIC_ONLY)
+
     def has_tag(self, tag: str) -> bool:
         return tag in self.tags
 
@@ -315,25 +381,8 @@ class Location(models.Model):
         self.price_count = self.prices.count()
         self.save(update_fields=["price_count"])
 
-    def update_user_count(self):
-        from open_prices.proofs.models import Proof
-
-        self.user_count = Proof.objects.filter(
-            location=self
-        ).calculate_field_distinct_count("owner")
-        self.save(update_fields=["user_count"])
-
-    def update_product_count(self):
-        from open_prices.prices.models import Price
-
-        self.product_count = Price.objects.filter(
-            location=self
-        ).calculate_field_distinct_count("product_id")
-        self.save(update_fields=["product_count"])
-
-    def update_proof_count(self):
-        self.proof_count = self.proofs.count()
-        self.save(update_fields=["proof_count"])
+    def update_counts(self):
+        update_counts(self, self.COUNT_FIELDS)
 
 
 @receiver(signals.post_save, sender=Location)

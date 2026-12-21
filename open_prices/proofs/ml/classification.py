@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.models import Proof, ProofPrediction
-from open_prices.proofs.utils import open_image_cv2
+from open_prices.proofs.utils import open_proof_image_cv2
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +163,9 @@ def run_and_save_proof_type_prediction(
             return None
 
     if image is None:
-        image = open_image_cv2(proof.file_path_full)
+        image = open_proof_image_cv2(proof)
+        if image is None:
+            return None
 
     prediction = predict_proof_type(image)
 

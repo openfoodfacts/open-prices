@@ -56,7 +56,12 @@ from open_prices.prices import constants as price_constants
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.constants import TYPE_RECEIPT
 from open_prices.proofs.ml.price_tags import extract_from_price_tag
-from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
+from open_prices.proofs.models import (
+    PriceTag,
+    Proof,
+    ReceiptItem,
+    ml_predictions_enabled,
+)
 from open_prices.proofs.utils import (
     compute_file_md5,
     save_anonymized_receipt,
@@ -72,6 +77,23 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             {"file": ["This field is required."]},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    if file.content_type and file.content_type.startswith("image"):
+        try:
+            # open() only reads the header: load() decodes the image
+            # (to also detect images truncated in their body)
+            with PIL.Image.open(file) as img:
+                img.load()
+        except (OSError, PIL.Image.DecompressionBombError):
+            return Response(
+                {
+                    "file": [
+                        "Upload a valid image. The file is not an image or is corrupted."
+                    ]
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        finally:
+            file.seek(0)
     # NOTE: image will be stored even if the proof serializer fails...
     file_path, mimetype, image_thumb_path = store_file(file)
     image_md5_hash = compute_file_md5(file)
@@ -89,6 +111,17 @@ def base_upload(request: Request, draft: bool = False) -> Response:
     # validate
     serializer = ProofCreateSerializer(data=proof_create_data)
     serializer.is_valid(raise_exception=True)
+    if draft and not serializer.validated_data.get("ready_for_llm_processing", True):
+        # Draft proofs are processed by the LLM models (AI-assisted pages)
+        (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
+        if image_thumb_path:
+            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
+        return Response(
+            {
+                "detail": "A draft proof cannot be uploaded with ready_for_llm_processing=false."
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # get owner (we allow anonymous upload, only if token is not present)
     if request.user.is_authenticated:
@@ -477,9 +510,11 @@ class PriceTagViewSet(
             # save
             price_tag = serializer.save(updated_by=self.request.user.user_id)
         if (
-            not settings.TESTING
+            ml_predictions_enabled()
             # Only run the extraction if the bounding box has changed
             and previous_bounding_box != price_tag.bounding_box
+            # The extraction is an LLM: skipped if the user opted out
+            and price_tag.proof.ready_for_llm_processing
         ):
             async_task(
                 "open_prices.proofs.ml.price_tags.update_price_tag_extraction",

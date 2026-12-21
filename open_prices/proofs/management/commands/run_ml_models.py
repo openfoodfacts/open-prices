@@ -8,16 +8,18 @@ from django.utils import timezone
 from openfoodfacts.utils import get_logger
 
 from open_prices.proofs import constants as proof_constants
-from open_prices.proofs.ml import run_and_save_proof_prediction
 from open_prices.proofs.ml.classification import (
     price_tag_classification_model_config,
     proof_classification_model_config,
+    run_and_save_proof_type_prediction,
 )
 from open_prices.proofs.ml.price_tags import (
     PRICE_TAG_DETECTOR_MODEL_NAME,
     run_and_save_price_tag_classification_from_id,
+    run_and_save_price_tag_detection,
     run_and_save_price_tag_extraction,
 )
+from open_prices.proofs.ml.receipts import run_and_save_receipt_extraction_prediction
 from open_prices.proofs.models import PriceTag, Proof
 
 # Initializing root logger
@@ -86,7 +88,8 @@ class Command(BaseCommand):
             self.stdout.write("Dry-run mode: use --apply to actually run the models.")
 
         if types_str:
-            types = types_str.split(",")
+            # remove duplicates (keep the order)
+            types = list(dict.fromkeys(types_str.split(",")))
         else:
             types = ALL_MODELS
 
@@ -122,10 +125,14 @@ class Command(BaseCommand):
                 Q(predictions__model_name=PRICE_TAG_DETECTOR_MODEL_NAME)
             )
         if "proof_receipt_extraction" in types:
+            # LLM model: the proofs not ready for LLM processing never get
+            # this prediction, consider them done (otherwise they would be
+            # selected at every run, and fill the --limit). See also below
             exclusion_filters_list.append(
                 Q(
                     predictions__type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE
                 )
+                | Q(ready_for_llm_processing=False)
             )
 
         exclusion_filter = exclusion_filters_list.pop()
@@ -146,6 +153,10 @@ class Command(BaseCommand):
             # Order by -id to process the most recent proofs first
             .order_by("-id")
         )
+        # LLM model only: also exclude the proofs not ready for LLM processing
+        # that don't have any prediction yet (selected by the first filter)
+        if [t for t in types if t in PROOF_MODELS] == ["proof_receipt_extraction"]:
+            proofs = proofs.filter(ready_for_llm_processing=True)
 
         if limit:
             proofs = proofs[:limit]
@@ -155,10 +166,18 @@ class Command(BaseCommand):
         for proof in tqdm.tqdm(proofs):
             if apply:
                 self.stdout.write(f"Processing proof {proof.id}...")
-                run_and_save_proof_prediction(
-                    proof,
-                    run_receipt_extraction="proof_receipt_extraction" in types,
-                )
+                # each model skips the proofs it doesn't apply to (type)
+                # or that already have its prediction
+                if "proof_classification" in types:
+                    run_and_save_proof_type_prediction(None, proof)
+                if "proof_price_tag_detection" in types:
+                    run_and_save_price_tag_detection(None, proof)
+                # the LLM models are skipped if the user opted out
+                if (
+                    "proof_receipt_extraction" in types
+                    and proof.ready_for_llm_processing
+                ):
+                    run_and_save_receipt_extraction_prediction(None, proof)
                 self.stdout.write("Done.")
 
     def handle_price_tag_jobs(
@@ -187,6 +206,13 @@ class Command(BaseCommand):
             price_tags = price_tags.exclude(
                 predictions__type=proof_constants.PRICE_TAG_EXTRACTION_TYPE
             )
+            # LLM model: the price tags not ready for LLM processing never get
+            # this prediction. When it's the only model requested, exclude them
+            # (otherwise they would be selected at every run, and fill the
+            # --limit). With the classification, they are selected until
+            # they are classified (the extraction is skipped below)
+            if "price_tag_classification" not in types:
+                price_tags = price_tags.exclude(proof__ready_for_llm_processing=False)
 
         if limit:
             price_tags = price_tags[:limit]
@@ -202,7 +228,11 @@ class Command(BaseCommand):
                         f"Classifying price tag {price_tag.id} (proof {price_tag.proof_id})..."
                     )
                     run_and_save_price_tag_classification_from_id(price_tag.id)
-                if "price_tag_extraction" in types:
+                # the LLM models are skipped if the user opted out
+                if (
+                    "price_tag_extraction" in types
+                    and price_tag.proof.ready_for_llm_processing
+                ):
                     self.stdout.write(
                         f"Extracting price tag {price_tag.id} (proof {price_tag.proof_id})..."
                     )

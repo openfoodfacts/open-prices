@@ -21,6 +21,14 @@ We have two environments:
   - when switching from pre-production to production, the account stays the same, but you will need to generate a new token
 - Authentication method: Bearer token in the `Authorization` header
 
+### Rate limits
+
+- Requests are rate limited per IP address: 2 requests per second on average (120 per minute), with up to ~120 requests at once
+- Over the limit, the API returns `429 Too Many Requests` with a `Retry-After` header: wait that many seconds before retrying
+- Clients that keep ignoring the `429` (more than 300 errors in 10 minutes) are blocked for a day
+- Please set a `User-Agent` with your app name and a contact (e.g. `MyApp/1.0 (contact@example.com)`), so we can reach you if needed
+- To get a lot of data, use the [daily exports](data.md) instead of paging through the API
+
 ## Add prices through the API
 
 Use a dedicated Open Food Facts account for your application so its contributions can be attributed to it. Start with a real price you have checked against its source photo. Test the integration in pre-production before sending any writes to production.

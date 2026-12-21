@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.core import management
 from django.core.exceptions import ValidationError
+from django.core.management import call_command
 from django.test import TestCase
 
 from open_prices.locations import constants as location_constants
@@ -221,6 +222,39 @@ class LocationQuerySetTest(TestCase):
         self.assertEqual(Location.objects.count(), 2)
         self.assertEqual(Location.objects.has_prices().count(), 1)
 
+    def test_get_existing(self):
+        for data, result in [
+            (
+                {
+                    "type": location_constants.TYPE_OSM,
+                    "osm_id": 652825274,
+                    "osm_type": location_constants.OSM_TYPE_NODE,
+                    "website_url": "",
+                },
+                self.location_osm_with_price,
+            ),
+            (
+                {
+                    "type": location_constants.TYPE_ONLINE,
+                    "website_url": "https://www.decathlon.fr",
+                    "osm_type": "",
+                },
+                self.location_online_without_price,
+            ),
+            (
+                {
+                    "type": location_constants.TYPE_OSM,
+                    "osm_id": 652825274,
+                    "osm_type": location_constants.OSM_TYPE_WAY,
+                },
+                None,
+            ),
+            ({"type": location_constants.TYPE_OSM}, None),
+            ({"type": location_constants.TYPE_ONLINE}, None),
+        ]:
+            with self.subTest(data=data):
+                self.assertEqual(Location.objects.get_existing(data), result)
+
     def test_with_stats(self):
         location = Location.objects.with_stats().get(
             id=self.location_online_without_price.id
@@ -230,6 +264,12 @@ class LocationQuerySetTest(TestCase):
         location = Location.objects.with_stats().get(id=self.location_osm_with_price.id)
         self.assertEqual(location.price_count_annotated, 1)
         self.assertEqual(location.price_count, 1)
+
+    def test_with_counts_fields(self):
+        self.assertEqual(
+            set(Location.objects.with_counts().query.annotations),
+            {f"{field}_annotated" for field in Location.COUNT_FIELDS},
+        )
 
 
 class LocationQuerySetNearbyTest(TestCase):
@@ -340,6 +380,10 @@ class LocationHasOsmTagQuerysetAndPropertyTest(TestCase):
             )
         )
 
+    def test_is_organic_only_property(self):
+        self.assertTrue(self.location_with_osm_tag.is_organic_only)
+        self.assertFalse(self.location_without_tag.is_organic_only)
+
 
 class LocationTagsTest(TestCase):
     @classmethod
@@ -443,26 +487,57 @@ class LocationPropertyTest(TestCase):
         self.location_osm.update_price_count()
         self.assertEqual(self.location_osm.price_count, 0)  # all deleted
 
-    def test_update_user_count(self):
+    def test_update_counts(self):
         self.location_osm.refresh_from_db()
         self.assertEqual(self.location_osm.user_count, 0)
-        # update_user_count() should fix user_count
-        self.location_osm.update_user_count()
-        self.assertEqual(self.location_osm.user_count, 1)  # proof owners
-
-    def test_update_product_count(self):
-        self.location_osm.refresh_from_db()
         self.assertEqual(self.location_osm.product_count, 0)
-        # update_product_count() should fix product_count
-        self.location_osm.update_product_count()
-        self.assertEqual(self.location_osm.product_count, 2)
-
-    def test_update_proof_count(self):
+        # update_counts() should fix all counts
+        self.location_osm.update_counts()
         self.location_osm.refresh_from_db()
-        self.assertEqual(self.location_osm.proof_count, 2)  # proof post_save
+        self.assertEqual(
+            {
+                field: getattr(self.location_osm, field)
+                for field in Location.COUNT_FIELDS
+            },
+            {"price_count": 3, "user_count": 1, "product_count": 2, "proof_count": 2},
+        )
         # bulk delete proofs to skip signals
         self.location_osm.proofs.all().delete()
-        self.assertEqual(self.location_osm.proof_count, 2)  # should be 0
-        # update_proof_count() should fix location_count
-        self.location_osm.update_proof_count()
+        self.location_osm.update_counts()
+        self.location_osm.refresh_from_db()
         self.assertEqual(self.location_osm.proof_count, 0)  # all deleted
+
+    def test_update_task(self):
+        ProofFactory(  # drafts are not counted
+            location_osm_id=self.location_osm.osm_id,
+            location_osm_type=self.location_osm.osm_type,
+            owner=self.user_2.user_id,
+            draft=True,
+        )
+        # wrong counts
+        Location.objects.update(**{field: 99 for field in Location.COUNT_FIELDS})
+        # update_task() should fix all counts
+        self.assertEqual(Location.update_task(), 2)
+        self.location_osm.refresh_from_db()
+        self.assertEqual(
+            {
+                field: getattr(self.location_osm, field)
+                for field in Location.COUNT_FIELDS
+            },
+            {"price_count": 3, "user_count": 1, "product_count": 2, "proof_count": 2},
+        )
+        self.location_online.refresh_from_db()
+        self.assertEqual(
+            {getattr(self.location_online, field) for field in Location.COUNT_FIELDS},
+            {0},
+        )
+        # nothing to update anymore
+        self.assertEqual(Location.update_task(), 0)
+
+
+class UpdateLocationCountsCommandTest(TestCase):
+    def test_update_location_counts(self):
+        with patch.object(Location, "update_task", return_value=2) as mock_update_task:
+            result = call_command("update_location_counts")
+        mock_update_task.assert_called_once_with()
+        self.assertEqual(result, "2 locations updated")

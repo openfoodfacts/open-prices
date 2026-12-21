@@ -1,5 +1,263 @@
 # Changelog
 
+## [1.125.0](https://github.com/openfoodfacts/open-prices/compare/v1.124.1...v1.125.0) (2026-12-20)
+
+
+### Features
+
+* **API:** remove the DRF throttling, rate limiting is done on scaleway-proxy ([#1765](https://github.com/openfoodfacts/open-prices/issues/1765)) ([e4a1378](https://github.com/openfoodfacts/open-prices/commit/e4a1378199191589e2d0243a8f0886a7d6e77f1e))
+* **Locations:** add created__gte & created__lte filters ([#1768](https://github.com/openfoodfacts/open-prices/issues/1768)) ([56b2ad2](https://github.com/openfoodfacts/open-prices/commit/56b2ad20e4bcfb48362a3cfe5075308d61a77ac4))
+* **Users:** add created__gte & created__lte filters ([#1769](https://github.com/openfoodfacts/open-prices/issues/1769)) ([b359a1c](https://github.com/openfoodfacts/open-prices/commit/b359a1c5347c404cd00faf4fbd283beddba4fe15))
+
+
+### Technical
+
+* **deps:** group GitHub Actions dependabot PRs ([#1764](https://github.com/openfoodfacts/open-prices/issues/1764)) ([ed0673c](https://github.com/openfoodfacts/open-prices/commit/ed0673c8820ff06f2d23c582be2f8407fb1ba15b))
+* **Prices, Locations, Users:** add an index on created ([#1767](https://github.com/openfoodfacts/open-prices/issues/1767)) ([3117813](https://github.com/openfoodfacts/open-prices/commit/3117813ec1720ab5342bfdfe8bc91bc423e976bc))
+* remove empty www/robots.txt, now served by the frontend ([#1750](https://github.com/openfoodfacts/open-prices/issues/1750)) ([d40d50b](https://github.com/openfoodfacts/open-prices/commit/d40d50b974f89f8a114006bc13ec158054804040))
+
+## [1.124.1](https://github.com/openfoodfacts/open-prices/compare/v1.124.0...v1.124.1) (2026-12-16)
+
+
+### Technical
+
+* **Auto Author Assign:** replace pull_request_target with the pull_request + workflow_run pattern ([#1743](https://github.com/openfoodfacts/open-prices/issues/1743)) ([a0e32af](https://github.com/openfoodfacts/open-prices/commit/a0e32af34da1f396e1894d795d19ba2058d3ac39))
+* **Challenges:** API: prefetch the locations to avoid one query per challenge ([#1752](https://github.com/openfoodfacts/open-prices/issues/1752)) ([5947622](https://github.com/openfoodfacts/open-prices/commit/5947622f2912e49f376fc2c9fcf84d4e65cf56bc))
+* **Labeler:** replace pull_request_target with the pull_request + workflow_run pattern ([#1742](https://github.com/openfoodfacts/open-prices/issues/1742)) ([8a53fec](https://github.com/openfoodfacts/open-prices/commit/8a53fec0ccb90510d8141ff9760887241e1f13fa))
+* **Locations:** replace the old SQLAlchemy indexes (ix_*) with a Django-declared index ([#1759](https://github.com/openfoodfacts/open-prices/issues/1759)) ([db5e518](https://github.com/openfoodfacts/open-prices/commit/db5e5181d919dd0be1e9d179134117a0f94eb478))
+* **Prices:** add the missing foreign key indexes on prices (location, product, proof) ([#1753](https://github.com/openfoodfacts/open-prices/issues/1753)) ([f028cbe](https://github.com/openfoodfacts/open-prices/commit/f028cbe3b3365da36699c393a384d9e137daa51e))
+* **Prices:** replace the old SQLAlchemy indexes (ix_*) with Django-declared indexes ([#1756](https://github.com/openfoodfacts/open-prices/issues/1756)) ([033a469](https://github.com/openfoodfacts/open-prices/commit/033a469a4429cbac32ef1f03660301d9296477c0))
+* **Products:** drop the old SQLAlchemy indexes (ix_*), with Django's unique constraint on code ([#1758](https://github.com/openfoodfacts/open-prices/issues/1758)) ([fa5f5ec](https://github.com/openfoodfacts/open-prices/commit/fa5f5ec23cb2cddaae12ea24550a7a70b8907165))
+* **Proofs:** add the missing foreign key index on proofs (location) ([#1754](https://github.com/openfoodfacts/open-prices/issues/1754)) ([ccbf012](https://github.com/openfoodfacts/open-prices/commit/ccbf012101b768e255103080c0dd9545493dea80))
+* **Proofs:** replace the old SQLAlchemy indexes (ix_*) with Django-declared indexes ([#1757](https://github.com/openfoodfacts/open-prices/issues/1757)) ([d9395a0](https://github.com/openfoodfacts/open-prices/commit/d9395a0ec3a356ce6aba7a4402a32517922cc964))
+* remove filename.webp and move build_mkdocs.sh to scripts/ ([#1749](https://github.com/openfoodfacts/open-prices/issues/1749)) ([6a501a9](https://github.com/openfoodfacts/open-prices/commit/6a501a923620fba48f98410133af5fa39c019aab))
+* **Users:** replace the old SQLAlchemy indexes (ix_*) on users & sessions with Django's indexes & unique constraint ([#1760](https://github.com/openfoodfacts/open-prices/issues/1760)) ([ffc9d3d](https://github.com/openfoodfacts/open-prices/commit/ffc9d3df0e6d5861e61802bc35a8c7814091a014))
+
+## [1.124.0](https://github.com/openfoodfacts/open-prices/compare/v1.123.1...v1.124.0) (2026-12-15)
+
+
+### Features
+
+* **API:** rate limit anonymous requests per IP ([#1746](https://github.com/openfoodfacts/open-prices/issues/1746)) ([adad18c](https://github.com/openfoodfacts/open-prices/commit/adad18c3c4ef5483f74dd18bd606d8fbeb102d29))
+
+
+### Bug Fixes
+
+* **Proofs:** matching scripts: load the proof ids first instead of iterating a server-side cursor ([#1733](https://github.com/openfoodfacts/open-prices/issues/1733)) ([874ead8](https://github.com/openfoodfacts/open-prices/commit/874ead8685bd683e74b338aad7fda8aa20af50c1))
+
+
+### Technical
+
+* **Dependabot:** ignore Django 6.0 & 6.1 (wait for the 6.2 LTS) ([#1724](https://github.com/openfoodfacts/open-prices/issues/1724)) ([4453125](https://github.com/openfoodfacts/open-prices/commit/44531255a9767e92d74da966e2962c62f9c190cb))
+* **Django:** add django.contrib.postgres to INSTALLED_APPS (required for ArrayField in Django 6) ([#1725](https://github.com/openfoodfacts/open-prices/issues/1725)) ([8f8d741](https://github.com/openfoodfacts/open-prices/commit/8f8d741e1bb18679c96805f6b6e54d33880fb8e3))
+* **Prices:** add an index on product_code to speed up the product_code filter ([#1747](https://github.com/openfoodfacts/open-prices/issues/1747)) ([558e27d](https://github.com/openfoodfacts/open-prices/commit/558e27d2603b3f25ab1cb139f7bfdc22df93d740))
+* **Products:** add an index on price_count to speed up the price_count filter & ordering ([#1745](https://github.com/openfoodfacts/open-prices/issues/1745)) ([1859c05](https://github.com/openfoodfacts/open-prices/commit/1859c05baa68eed6a1fdfe337a7d69dc153b1690))
+* **Tasks:** Admin: Django Q schedules are read-only (defined in the code) ([#1720](https://github.com/openfoodfacts/open-prices/issues/1720)) ([b366f48](https://github.com/openfoodfacts/open-prices/commit/b366f48b5414e1d542dc7a185e7fa4c0d80a96df))
+* **Tasks:** Admin: run a management command once (async with Django Q, output stored as the task result) ([#1721](https://github.com/openfoodfacts/open-prices/issues/1721)) ([e421e7a](https://github.com/openfoodfacts/open-prices/commit/e421e7a6c738858c384c45df05cab4073846e8c0))
+* **Tasks:** convert the challenge, badge & export tasks to scheduled management commands (no more task functions) ([#1716](https://github.com/openfoodfacts/open-prices/issues/1716)) ([38d50fe](https://github.com/openfoodfacts/open-prices/commit/38d50fe9b344fb3962b53756af22a4320ca216ad))
+* **Tasks:** convert the moderation & cleanup tasks to scheduled management commands ([#1715](https://github.com/openfoodfacts/open-prices/issues/1715)) ([1ebe0dc](https://github.com/openfoodfacts/open-prices/commit/1ebe0dcca7607c8494590f20a7d0aee85939ff7f))
+* **Tasks:** convert the stats & count tasks to scheduled management commands ([#1714](https://github.com/openfoodfacts/open-prices/issues/1714)) ([9eaf049](https://github.com/openfoodfacts/open-prices/commit/9eaf049b5a6c4ac3bdfa43b6185d8d82d66d692a))
+* **Tasks:** Proofs: schedule the matching & remove_duplicate_prices commands weekly (summary as the task result) ([#1734](https://github.com/openfoodfacts/open-prices/issues/1734)) ([92c38fb](https://github.com/openfoodfacts/open-prices/commit/92c38fbb891592a19fe79a48f6d50040a1b55e24))
+* **Tasks:** schedule management commands with Django Q, starting with the import_product_db command (only if enabled in the settings) ([#1713](https://github.com/openfoodfacts/open-prices/issues/1713)) ([e0289ba](https://github.com/openfoodfacts/open-prices/commit/e0289ba079b3b5f159067b37b9b60133d759224c))
+* **Tasks:** sync the scheduled commands with a sync_scheduled_commands command, run at each deploy (instead of on import) ([#1737](https://github.com/openfoodfacts/open-prices/issues/1737)) ([a7e70be](https://github.com/openfoodfacts/open-prices/commit/a7e70be05b7a067bf9bae623116be0e1b6593b7d))
+
+## [1.123.1](https://github.com/openfoodfacts/open-prices/compare/v1.123.0...v1.123.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **Price tags:** matching script: skip already handled price tags, match per proof in memory, add --dry-run ([#1702](https://github.com/openfoodfacts/open-prices/issues/1702)) ([3fd07b7](https://github.com/openfoodfacts/open-prices/commit/3fd07b7c66fef8c558c3ceb0654882342e0f8add))
+* **Products:** API: off-upload-image: raise the request body size limit to 10 MB (base64 images &gt; 2.5 MB were rejected) ([#1607](https://github.com/openfoodfacts/open-prices/issues/1607)) ([c078245](https://github.com/openfoodfacts/open-prices/commit/c078245a9e9b769f1bbda31b21802780a30c3327))
+* **Proofs:** API: upload: return a 400 instead of a 500 when the image is invalid ([#1600](https://github.com/openfoodfacts/open-prices/issues/1600)) ([c1f5e3e](https://github.com/openfoodfacts/open-prices/commit/c1f5e3ea84030eae0ff7db9b413a3a761d29dbd6))
+* **Receipt items:** matching script: skip already handled receipt items, match per proof in memory, add --dry-run ([#1703](https://github.com/openfoodfacts/open-prices/issues/1703)) ([3a6eefe](https://github.com/openfoodfacts/open-prices/commit/3a6eefe111b6cd3564e6fc21d7e99afaa8c5685a))
+* **Receipt items:** validate the relationship rules (same proof for price & proof_prediction), status as IntegerField ([#1723](https://github.com/openfoodfacts/open-prices/issues/1723)) ([ee0ac6a](https://github.com/openfoodfacts/open-prices/commit/ee0ac6afa40b815131bb7379d906e4db3998588a))
+
+
+### Documentation
+
+* **Community:** new 'Ways to help' section, single place for the weekly meetings & 'What can I work on?' ([#1709](https://github.com/openfoodfacts/open-prices/issues/1709)) ([da98c0f](https://github.com/openfoodfacts/open-prices/commit/da98c0f5a7966157498453bfd91bffd846f8e1e1))
+* **Contributing:** new 'Before you open a pull request' & 'AI usage' sections. Fix good first issues link ([#1708](https://github.com/openfoodfacts/open-prices/issues/1708)) ([6dbd20c](https://github.com/openfoodfacts/open-prices/commit/6dbd20c19038a7e010d45eedbfb86d658a2bab86))
+
+
+### Technical
+
+* **Admin:** prepare for Django 6: pass format_html args & opt into the https URLField default ([#1690](https://github.com/openfoodfacts/open-prices/issues/1690)) ([85345e0](https://github.com/openfoodfacts/open-prices/commit/85345e090751c58dc1f3b931f3499c3d4d6e7b49))
+* **Products:** import_product_db: option to stream the data dumps (no disk space needed) & return the counts ([#1710](https://github.com/openfoodfacts/open-prices/issues/1710)) ([889bd8d](https://github.com/openfoodfacts/open-prices/commit/889bd8dfc0318a4da9a27ba2433af5918fdfed6a))
+* **Products:** new import_product_db command (full resync from the data dumps, streamed by default) ([#1711](https://github.com/openfoodfacts/open-prices/issues/1711)) ([faa0f63](https://github.com/openfoodfacts/open-prices/commit/faa0f630d12182090d195efd69ee614fa9528386))
+* upgrade Python from 3.11 to 3.12 ([#1692](https://github.com/openfoodfacts/open-prices/issues/1692)) ([f7ae139](https://github.com/openfoodfacts/open-prices/commit/f7ae139a4c4182e17bbb19237e9cd48c7f672531))
+
+## [1.123.0](https://github.com/openfoodfacts/open-prices/compare/v1.122.0...v1.123.0) (2026-12-06)
+
+
+### Features
+
+* **Locations:** API: new filters by id (exact & in) and osm_brand (exact) ([#1637](https://github.com/openfoodfacts/open-prices/issues/1637)) ([7deaed3](https://github.com/openfoodfacts/open-prices/commit/7deaed35df670bddfea2308c587202ce1a9a794f))
+* **ML:** Receipt predictions: schema 2.2: null for unknown values, new item_count field, higher image resolution for tall receipts ([#1640](https://github.com/openfoodfacts/open-prices/issues/1640)) ([d015edf](https://github.com/openfoodfacts/open-prices/commit/d015edf765a90ae8b44775d2615dd64147779b23))
+* **Prices:** API: allow ordering by product id & proof_count ([#1688](https://github.com/openfoodfacts/open-prices/issues/1688)) ([7a89f27](https://github.com/openfoodfacts/open-prices/commit/7a89f27c3dd5de10eadf4643a821cee22df72a94))
+* **Proofs:** new ready_for_llm_processing field (user choice): skip the LLM models (receipt extraction & anonymization, price tag extraction) ([#1648](https://github.com/openfoodfacts/open-prices/issues/1648)) ([cf4ea83](https://github.com/openfoodfacts/open-prices/commit/cf4ea83a415589391ed02f7d71dbc259b52ae945))
+* **Proofs:** ready_for_llm_processing: also skip the price tag re-extraction (bounding box update) & the run_ml_models command ([#1649](https://github.com/openfoodfacts/open-prices/issues/1649)) ([b970475](https://github.com/openfoodfacts/open-prices/commit/b970475007de49cd7141ada01b650aa05bd2da54))
+* **Proofs:** Receipt predictions: suggest locations (from the locations already used by the user) ([#1642](https://github.com/openfoodfacts/open-prices/issues/1642)) ([e7585f0](https://github.com/openfoodfacts/open-prices/commit/e7585f0094f56bacf5a8a32e0da0665a7f068260))
+
+
+### Bug Fixes
+
+* **Price Tags:** ML: also disable the price tag models with the ENABLE_ML_PREDICTIONS setting ([#1646](https://github.com/openfoodfacts/open-prices/issues/1646)) ([f7a46fe](https://github.com/openfoodfacts/open-prices/commit/f7a46fe255553b2060d5f8afaa791533b8df0cb0))
+
+
+### Technical
+
+* **Dependabot:** use the uv ecosystem at the repo root (instead of pip in /app) ([#1651](https://github.com/openfoodfacts/open-prices/issues/1651)) ([cc5d7ed](https://github.com/openfoodfacts/open-prices/commit/cc5d7ede2c9961d96629d72992054fe0c83897a1))
+* **deps:** update dev dependencies (ruff 0.17, mypy 2, pre-commit 4, pydot 4…) & pre-commit hooks ([#1686](https://github.com/openfoodfacts/open-prices/issues/1686)) ([e3ac2f1](https://github.com/openfoodfacts/open-prices/commit/e3ac2f1f6bf3a4432eca67a886fb93e27787da0f))
+* **deps:** update Django to 5.2.20 & djangorestframework to 3.18.3 ([#1681](https://github.com/openfoodfacts/open-prices/issues/1681)) ([cbc5ecc](https://github.com/openfoodfacts/open-prices/commit/cbc5ecc89508cb7325280dc9961e2c769fc7509d))
+* **deps:** update Django-related packages (debug-toolbar, filter, q2, simple-history, solo, spectacular) ([#1682](https://github.com/openfoodfacts/open-prices/issues/1682)) ([061dc46](https://github.com/openfoodfacts/open-prices/commit/061dc46c100c955bbe1037c5ee0eadf3539bc669))
+* **Factories:** avoid random unique collisions on Badge.name & User.user_id (flaky tests) ([#1685](https://github.com/openfoodfacts/open-prices/issues/1685)) ([daf85a7](https://github.com/openfoodfacts/open-prices/commit/daf85a774240ae6886b90a21ba4c5f99855395c5))
+* **ML:** Receipt predictions: extract the product code lookup, check the prediction type. new Location.is_organic_only property ([#1639](https://github.com/openfoodfacts/open-prices/issues/1639)) ([781a149](https://github.com/openfoodfacts/open-prices/commit/781a149dfb6a74e1a4825870bb4de482cd04ab06))
+* **Proofs:** ML: one post_save signal per proof model, drop the ml/__init__.py dispatcher ([#1644](https://github.com/openfoodfacts/open-prices/issues/1644)) ([ec74587](https://github.com/openfoodfacts/open-prices/commit/ec745875c8e66e365364de802fe231e69bca211e))
+* **Proofs:** Receipts: create the receipt items of draft proofs once finalized (with their location) ([#1645](https://github.com/openfoodfacts/open-prices/issues/1645)) ([17489bb](https://github.com/openfoodfacts/open-prices/commit/17489bb3eab8b16c5543c6d60120dd2aca17f2c7))
+
+## [1.122.0](https://github.com/openfoodfacts/open-prices/compare/v1.121.2...v1.122.0) (2026-12-04)
+
+
+### Features
+
+* **Challenges:** new brands filter ([#1630](https://github.com/openfoodfacts/open-prices/issues/1630)) ([9d23b2b](https://github.com/openfoodfacts/open-prices/commit/9d23b2baac3714a81bf848327e96036cda3ce2b3))
+* **Challenges:** new labels filter ([#1629](https://github.com/openfoodfacts/open-prices/issues/1629)) ([93b1f21](https://github.com/openfoodfacts/open-prices/commit/93b1f2195d0abb4b10736b2ef592fe4bcf546c37))
+
+
+### Bug Fixes
+
+* **Products:** build_product_dict: decode the HTML entities stored by Product Opener (&quot;, &lt;, &gt;) ([#1636](https://github.com/openfoodfacts/open-prices/issues/1636)) ([1936925](https://github.com/openfoodfacts/open-prices/commit/1936925127c4a78cef4c7a9b04266b034c304bcf))
+* **Products:** build_product_dict: remove NUL characters (rejected by PostgreSQL) ([#1617](https://github.com/openfoodfacts/open-prices/issues/1617)) ([d1fef5f](https://github.com/openfoodfacts/open-prices/commit/d1fef5f0902cc897a8771d5c8acfa8a96b216f59))
+* **Products:** import_product_db: image_url with the new images schema of the dumps ([#1634](https://github.com/openfoodfacts/open-prices/issues/1634)) ([ec2cd1c](https://github.com/openfoodfacts/open-prices/commit/ec2cd1c08970561e09df15a9041f701f11d9e0e8))
+
+
+### Technical
+
+* add permissions to GitHub Actions (add to github projects) ([#1404](https://github.com/openfoodfacts/open-prices/issues/1404)) ([b933146](https://github.com/openfoodfacts/open-prices/commit/b9331465b1a05795794dce5aad1df00745afdfd1))
+* replace pull_request_target with pull_request ([#1623](https://github.com/openfoodfacts/open-prices/issues/1623)) ([2008086](https://github.com/openfoodfacts/open-prices/commit/2008086a8e1495ee29936f24a678457d5eb90710))
+
+## [1.121.2](https://github.com/openfoodfacts/open-prices/compare/v1.121.1...v1.121.2) (2026-11-27)
+
+
+### Technical
+
+* **Products:** import_product_db: look up the existing products per batch (instead of one query per product) ([#1613](https://github.com/openfoodfacts/open-prices/issues/1613)) ([3718fb0](https://github.com/openfoodfacts/open-prices/commit/3718fb05fa0414a46744ed86523a9c1ea4705dea))
+* **Products:** import_product_db: upsert the existing products (instead of the slow bulk_update) ([#1612](https://github.com/openfoodfacts/open-prices/issues/1612)) ([cd41e4a](https://github.com/openfoodfacts/open-prices/commit/cd41e4abf1c1c55f048f2d139efba11441576938))
+
+## [1.121.1](https://github.com/openfoodfacts/open-prices/compare/v1.121.0...v1.121.1) (2026-11-24)
+
+
+### Bug Fixes
+
+* **Products:** sync on the OFF API v3.5 (instead of v2) (fixes `ecoscore_grade` & `labels_tags`) ([#1610](https://github.com/openfoodfacts/open-prices/issues/1610)) ([93fd2b4](https://github.com/openfoodfacts/open-prices/commit/93fd2b4fbd4012b95b705057686a1d2650dd67fe))
+
+## [1.121.0](https://github.com/openfoodfacts/open-prices/compare/v1.120.0...v1.121.0) (2026-11-24)
+
+
+### Features
+
+* **Prices:** API: new filter by product brand ([#1604](https://github.com/openfoodfacts/open-prices/issues/1604)) ([ffcfccf](https://github.com/openfoodfacts/open-prices/commit/ffcfccf73237d5e5ab948fbad6001d7e93c66e6b))
+* **Prices:** API: new filter by product label ([#1605](https://github.com/openfoodfacts/open-prices/issues/1605)) ([76d5179](https://github.com/openfoodfacts/open-prices/commit/76d51799b46f542479d8b868b75258b2dfe7a95f))
+
+
+### Bug Fixes
+
+* **Products:** import_product_db: skip products from another flavor ([#1608](https://github.com/openfoodfacts/open-prices/issues/1608)) ([259ece6](https://github.com/openfoodfacts/open-prices/commit/259ece6cf56811f43c05907206acf34365922592))
+
+
+### Technical
+
+* **Github Actions:** use double quotes in the workflows ([#1596](https://github.com/openfoodfacts/open-prices/issues/1596)) ([6dc4dfb](https://github.com/openfoodfacts/open-prices/commit/6dc4dfb19d6b44c27a6f755b934844d3e019cd93))
+* **Github Actions:** use official workflow lockfile (actions.lock) ([#1593](https://github.com/openfoodfacts/open-prices/issues/1593)) ([13a4f20](https://github.com/openfoodfacts/open-prices/commit/13a4f2015981be8a2750fec9fb648a3d876a5c62))
+* **Github Actions:** verify the workflow lockfile ([#1594](https://github.com/openfoodfacts/open-prices/issues/1594)) ([49c522a](https://github.com/openfoodfacts/open-prices/commit/49c522a44c5934077051f368d65e02e6b4489a1b))
+* **Labeler:** fix concurrency (group by PR number) ([#1597](https://github.com/openfoodfacts/open-prices/issues/1597)) ([28e8885](https://github.com/openfoodfacts/open-prices/commit/28e888530d201b83121a5df4e0390523e920b2d9))
+
+## [1.120.0](https://github.com/openfoodfacts/open-prices/compare/v1.119.0...v1.120.0) (2026-11-23)
+
+
+### Features
+
+* **Locations:** API: new filter by country code ([#1582](https://github.com/openfoodfacts/open-prices/issues/1582)) ([d9f14ad](https://github.com/openfoodfacts/open-prices/commit/d9f14ad6b70d803a521b32425d77c0e085fed494))
+
+
+### Bug Fixes
+
+* **Admin:** Prices: fix proof_with_link target and display ([#1565](https://github.com/openfoodfacts/open-prices/issues/1565)) ([121d822](https://github.com/openfoodfacts/open-prices/commit/121d82253e34360a330a328b2f027681030723ef))
+* **Moderation:** keep flags when their price or proof is deleted ([#1461](https://github.com/openfoodfacts/open-prices/issues/1461)) ([7760cb4](https://github.com/openfoodfacts/open-prices/commit/7760cb4a8b8aecaebb585a9e12a0b8c91f6bb609))
+* **Products:** sync: also handle Redis `created` events ([#1590](https://github.com/openfoodfacts/open-prices/issues/1590)) ([096f370](https://github.com/openfoodfacts/open-prices/commit/096f37063df8e3a7afe599a6278c9c9505c3d186))
+* **Products:** sync: reset the fields missing from the OxF product ([#1588](https://github.com/openfoodfacts/open-prices/issues/1588)) ([6446eb7](https://github.com/openfoodfacts/open-prices/commit/6446eb709a1aaf2a54402a95ce1701b91c19d83b))
+
+
+### Documentation
+
+* **Wiki:** move the remaining wiki content (Docker commands, OSM example queries, mobile app) to the docs ([#1592](https://github.com/openfoodfacts/open-prices/issues/1592)) ([07f7446](https://github.com/openfoodfacts/open-prices/commit/07f7446a03e8a59e3c7568ae4b2ad9193f28b8fe))
+
+
+### Technical
+
+* **Locations:** update_task: counts as with_*() queryset methods & bulk_update only changed locations ([#1530](https://github.com/openfoodfacts/open-prices/issues/1530)) ([af0ee79](https://github.com/openfoodfacts/open-prices/commit/af0ee7907d682b5e0179f1546fa1cfaae65c80d2))
+* pin actions ([#1468](https://github.com/openfoodfacts/open-prices/issues/1468)) ([9ccf3e5](https://github.com/openfoodfacts/open-prices/commit/9ccf3e56dd17e7e811d2c4c3000ccab1dc58932b))
+* **Products:** disable OxF sync now that we have Redis for all ([#887](https://github.com/openfoodfacts/open-prices/issues/887)) ([272ef01](https://github.com/openfoodfacts/open-prices/commit/272ef010b5eedde075123f9a319910a17aec4bfe))
+* **Products:** sync: only request the needed fields from the OxF product API ([#1587](https://github.com/openfoodfacts/open-prices/issues/1587)) ([f424b09](https://github.com/openfoodfacts/open-prices/commit/f424b098409bce655a070b2ab0f2cbf1cdf85847))
+* **Products:** update_task: counts as with_*() queryset methods & bulk_update only changed products ([#1529](https://github.com/openfoodfacts/open-prices/issues/1529)) ([69dc9ac](https://github.com/openfoodfacts/open-prices/commit/69dc9ac3cddf14c2e3dbd82642bd0762a3100f96))
+* **Users:** update_task: counts as with_*() queryset methods & bulk_update only changed users ([#1531](https://github.com/openfoodfacts/open-prices/issues/1531)) ([8064c54](https://github.com/openfoodfacts/open-prices/commit/8064c542bf5ddee787270af2fce7a7fcdcf4b028))
+
+## [1.119.0](https://github.com/openfoodfacts/open-prices/compare/v1.118.0...v1.119.0) (2026-11-22)
+
+
+### Features
+
+* **Prices:** API: new filter by location country code ([#1570](https://github.com/openfoodfacts/open-prices/issues/1570)) ([1a1f5c3](https://github.com/openfoodfacts/open-prices/commit/1a1f5c354717fcde9e880d938b9328f6b73e335d))
+* **Proofs:** API: new filter by location country code ([#1571](https://github.com/openfoodfacts/open-prices/issues/1571)) ([c23199d](https://github.com/openfoodfacts/open-prices/commit/c23199d2b69c7d3cd485f2295f31a1bcec468ab8))
+
+
+### Bug Fixes
+
+* **API:** custom_exception_handler: return a 400 instead of a 500 on a ValidationError without field names ([#1574](https://github.com/openfoodfacts/open-prices/issues/1574)) ([9bfc5e9](https://github.com/openfoodfacts/open-prices/commit/9bfc5e9136b89ce2f6cfdeae6e642cfe253a8572))
+* **Locations:** API: case-insensitive country code in list_osm_country_cities ([#1566](https://github.com/openfoodfacts/open-prices/issues/1566)) ([488ceb5](https://github.com/openfoodfacts/open-prices/commit/488ceb5890102a5db4a9fb544f5a96fb0f6f7bd6))
+* **Locations:** API: compare: return a 400 instead of a 500 on an invalid date ([#1569](https://github.com/openfoodfacts/open-prices/issues/1569)) ([d4399f8](https://github.com/openfoodfacts/open-prices/commit/d4399f8e4f47339bf1ec216570c7dbdd383e8bf0))
+* **Prices:** API: location name filter: replace the broken __contains with __like ([#1564](https://github.com/openfoodfacts/open-prices/issues/1564)) ([ae32d5d](https://github.com/openfoodfacts/open-prices/commit/ae32d5d2c0a27f91c59fcfd6911edd17ab7e04a8))
+* **Products:** normalize product_language_code before sending it to OFF ([#1567](https://github.com/openfoodfacts/open-prices/issues/1567)) ([5790014](https://github.com/openfoodfacts/open-prices/commit/57900144568497e3e5f2107ba9e653e4d07070c9))
+
+
+### Documentation
+
+* **AGENTS:** PR conventions (title with a scope, small PRs, follow the PR template) ([#1575](https://github.com/openfoodfacts/open-prices/issues/1575)) ([e869d48](https://github.com/openfoodfacts/open-prices/commit/e869d4858399c735a3852bafa5807bf22784fe4f))
+
+
+### Technical
+
+* **Products:** validate the OFF actions payload with serializers ([#1580](https://github.com/openfoodfacts/open-prices/issues/1580)) ([6be2836](https://github.com/openfoodfacts/open-prices/commit/6be2836bcb2b60cd4d1d1f9c49e851d37ea61806))
+* **Proofs:** API: price tag filters: use Meta.fields for the standard lookups ([#1577](https://github.com/openfoodfacts/open-prices/issues/1577)) ([6bba5bb](https://github.com/openfoodfacts/open-prices/commit/6bba5bb1ca82a0c351b41a53c230902ae558573a))
+* **Proofs:** API: receipt item filters: use Meta.fields for the standard lookups ([#1578](https://github.com/openfoodfacts/open-prices/issues/1578)) ([58ff051](https://github.com/openfoodfacts/open-prices/commit/58ff05198ec51a0dd2bfc3d7f9d3228a273aa06f))
+
+## [1.118.0](https://github.com/openfoodfacts/open-prices/compare/v1.117.0...v1.118.0) (2026-11-21)
+
+
+### Features
+
+* **Price tags:** API: new endpoint to create a price and link the price tag atomically ([#1547](https://github.com/openfoodfacts/open-prices/issues/1547)) ([756b9b0](https://github.com/openfoodfacts/open-prices/commit/756b9b029c34c4bfb7a795ebd714926c03f42950))
+
+
+### Bug Fixes
+
+* **Locations:** API: return the existing location on duplicate create instead of a 500 ([#1546](https://github.com/openfoodfacts/open-prices/issues/1546)) ([d63074d](https://github.com/openfoodfacts/open-prices/commit/d63074d722f9a47a2eaf1346071a640cb2f33ff0))
+* **Locations:** normalize fields before validation, so the admin shows a form error instead of a 500 on a duplicate URL ([#1562](https://github.com/openfoodfacts/open-prices/issues/1562)) ([4709f70](https://github.com/openfoodfacts/open-prices/commit/4709f7039722ecf9898ccffc18867f37684ce3df))
+* **Price tags:** API: also lock the price tag on update & delete ([#1552](https://github.com/openfoodfacts/open-prices/issues/1552)) ([4e13afb](https://github.com/openfoodfacts/open-prices/commit/4e13afbd8bd868897d0a09bc1250672ad1b2d467))
+* **Price tags:** API: fetch the proof with the locked price tag (the get_queryset branch never applied) ([#1553](https://github.com/openfoodfacts/open-prices/issues/1553)) ([cf78298](https://github.com/openfoodfacts/open-prices/commit/cf78298fd08ed0f6853f0f09900eacadedd6807c))
+
+
+### Documentation
+
+* **GitHub:** add a PR template (includes LLM usage disclosure) ([#1550](https://github.com/openfoodfacts/open-prices/issues/1550)) ([faadf10](https://github.com/openfoodfacts/open-prices/commit/faadf10cb3226e94d8520746bf21692c89580258))
+* **Topics:** OSM: update location creation, search & sync sections, with their limitations ([#1558](https://github.com/openfoodfacts/open-prices/issues/1558)) ([00e1126](https://github.com/openfoodfacts/open-prices/commit/00e1126b2a8a8d081b77acae02a5993647e6f5c3))
+
+
+### Technical
+
+* **CodeRabbit:** also review stacked PRs (any base branch) ([#1555](https://github.com/openfoodfacts/open-prices/issues/1555)) ([70ac281](https://github.com/openfoodfacts/open-prices/commit/70ac281de1d2bab9b74875179f1199ba72537405))
+* **Locations:** API: look up the existing location before create, instead of catching the unique constraint error ([#1561](https://github.com/openfoodfacts/open-prices/issues/1561)) ([ae51a6e](https://github.com/openfoodfacts/open-prices/commit/ae51a6e2ca413b11c9bf00917714b4921c7b1877))
+
 ## [1.117.0](https://github.com/openfoodfacts/open-prices/compare/v1.116.0...v1.117.0) (2026-11-10)
 
 

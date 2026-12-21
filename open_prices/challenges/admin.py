@@ -28,6 +28,9 @@ class ChallengeAdmin(admin.ModelAdmin):
         "end_date",
         "categories",
         "categories_full_count_annotated",
+        "labels",
+        "labels_full_count_annotated",
+        "brands",
         "location_count_annotated",
         "is_published",
         "status_annotated",
@@ -41,6 +44,8 @@ class ChallengeAdmin(admin.ModelAdmin):
         "promo_banner_image_url_display",
         "categories_full",
         "categories_full_count_annotated",
+        "labels_full",
+        "labels_full_count_annotated",
         "location_count_annotated",
         "status_annotated",
         "stats",
@@ -73,6 +78,17 @@ class ChallengeAdmin(admin.ModelAdmin):
                 )
             },
         ),
+        (
+            "Labels",
+            {
+                "fields": (
+                    "labels",
+                    "labels_full",
+                    "labels_full_count_annotated",
+                )
+            },
+        ),
+        ("Brands", {"fields": ("brands",)}),
         (
             "Locations",
             {
@@ -124,6 +140,10 @@ class ChallengeAdmin(admin.ModelAdmin):
     @admin.display(description="Categories full")
     def categories_full_count_annotated(self, obj):
         return obj.categories_full_count_annotated
+
+    @admin.display(description="Labels full")
+    def labels_full_count_annotated(self, obj):
+        return obj.labels_full_count_annotated
 
     @admin.display(description="Locations")
     def location_count_annotated(self, obj):

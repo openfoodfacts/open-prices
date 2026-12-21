@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field, computed_field
 
 from open_prices.common import google as common_google
 from open_prices.common import openfoodfacts as common_openfoodfacts
-from open_prices.locations import constants as location_constants
 from open_prices.products.models import Product
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.ml.classification import (
@@ -30,7 +29,7 @@ from open_prices.proofs.utils import (
     convert_image,
     crop_image,
     generate_image_thumbnail_cv2,
-    open_image_cv2,
+    open_proof_image_cv2,
 )
 
 from .common import DiscountType, RawCategory, Unit
@@ -533,6 +532,13 @@ def run_and_save_price_tag_extraction(
         failed
     """
     proof = price_tag.proof
+    if not proof.ready_for_llm_processing:
+        logger.debug(
+            "Skipping price tag %s, proof %s not ready for LLM processing",
+            price_tag.id,
+            proof.id,
+        )
+        return None
     if proof.file_path_full is None or not Path(proof.file_path_full).exists():
         logger.error("Proof file not found: %s", proof.file_path_full)
         return None
@@ -560,13 +566,9 @@ def run_and_save_price_tag_extraction(
         similar_barcodes=similar_barcodes,
     )
     # raw/unbranded products (type=CATEGORY) rarely show an organic logo
-    # clearly enough to be detected from the image alone, so if the shop
-    # itself is tagged as exclusively organic on OSM, trust that instead
-    if (
-        data.type == "CATEGORY"
-        and proof.location
-        and proof.location.has_osm_tag(location_constants.OSM_TAG_ORGANIC_ONLY)
-    ):
+    # clearly enough to be detected from the image alone: trust the shop
+    # (if organic only)
+    if data.type == "CATEGORY" and proof.location and proof.location.is_organic_only:
         data.organic = True
     try:
         return PriceTagPrediction.objects.create(
@@ -614,6 +616,13 @@ def update_price_tag_extraction(price_tag_id: int) -> PriceTagPrediction | None:
         return None
 
     proof = price_tag.proof
+    if not proof.ready_for_llm_processing:
+        logger.debug(
+            "Skipping price tag %s, proof %s not ready for LLM processing",
+            price_tag.id,
+            proof.id,
+        )
+        return None
     if proof.file_path_full is None or not Path(proof.file_path_full).exists():
         logger.error("Proof file not found: %s", proof.file_path_full)
         return None
@@ -731,7 +740,9 @@ def run_and_save_price_tag_detection(
             return None
 
     if image is None:
-        image = open_image_cv2(proof.file_path_full)
+        image = open_proof_image_cv2(proof)
+        if image is None:
+            return None
     result = detect_price_tags(image)
     detections = result.to_list()
     if detections:

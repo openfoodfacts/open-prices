@@ -1,6 +1,11 @@
 import datetime
 import functools
+import itertools
+import json
 import re
+import time
+import zlib
+from collections.abc import Iterator
 from logging import getLogger
 
 import openfoodfacts
@@ -17,6 +22,7 @@ from openfoodfacts import (
     Flavor,
     ProductDataset,
 )
+from openfoodfacts.dataset import DATASET_FILE_NAMES
 from openfoodfacts.images import generate_image_url
 from openfoodfacts.taxonomy import (
     create_taxonomy_mapping,
@@ -24,6 +30,7 @@ from openfoodfacts.taxonomy import (
     map_to_canonical_id,
 )
 from openfoodfacts.types import COUNTRY_CODE_TO_NAME, JSONType
+from openfoodfacts.utils import URLBuilder, http_session
 
 logger = getLogger(__name__)
 
@@ -44,6 +51,23 @@ OFF_CREATE_FIELDS = [
     "unique_scans_n",
 ]
 OFF_UPDATE_FIELDS = OFF_CREATE_FIELDS + ["source", "source_last_synced"]
+# OFF fields renamed in the recent product schemas (API v3.1+ & JSONL exports)
+# {off_field: product_field}
+OFF_RENAMED_FIELDS = {
+    "environmental_score_grade": "ecoscore_grade",
+}
+# fields requested to the OFF API (with their recent names)
+OFF_API_FIELDS = [
+    field for field in OFF_CREATE_FIELDS if field not in OFF_RENAMED_FIELDS.values()
+] + list(OFF_RENAMED_FIELDS.keys())
+
+# the product_type of the products of each flavor (in the dumps & Redis events)
+FLAVOR_PRODUCT_TYPE = {
+    Flavor.off: "food",
+    Flavor.obf: "beauty",
+    Flavor.opff: "petfood",
+    Flavor.opf: "product",
+}
 
 
 # Taxonomy mapping generation takes ~200ms, so we cache it to avoid
@@ -132,16 +156,56 @@ def authenticate(username, password):
     return requests.post(f"{settings.OAUTH2_SERVER_URL}", data=data, headers=headers)
 
 
+def remove_nul_characters(value):
+    """Remove the NUL characters (\\x00) from a string, or from the strings of a list."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [remove_nul_characters(item) for item in value]
+    return value
+
+
+# HTML entities added by Product Opener to the text fields when a product is saved
+# (remove_tags_and_quote, see openfoodfacts/openfoodfacts-server#1769)
+# "&" is not encoded by Product Opener: "&amp;" is left as is
+PRODUCT_OPENER_HTML_ENTITIES = {"&quot;": '"', "&lt;": "<", "&gt;": ">"}
+
+
+def unescape_html_entities(value):
+    """Decode the HTML entities added by Product Opener, in a string or in the strings of a list.
+
+    Product Opener encodes them when a product is saved, see remove_tags_and_quote:
+    https://github.com/openfoodfacts/openfoodfacts-server/blob/246c2a621a11ec5a94ee9e58933e2f8d29e42d44/lib/ProductOpener/Text.pm#L611-L626
+    """
+    if isinstance(value, str):
+        for entity, character in PRODUCT_OPENER_HTML_ENTITIES.items():
+            value = value.replace(entity, character)
+        return value
+    if isinstance(value, list):
+        return [unescape_html_entities(item) for item in value]
+    return value
+
+
 def build_product_dict(product: JSONType, flavor) -> JSONType:
+    from open_prices.products.models import Product
+
     # Step 1: init
     product_dict = dict()
     product_dict["source"] = flavor
     product_dict["source_last_synced"] = timezone.now()
 
     # Step 2: build the product dict
+    # fields missing from the product are reset to their default value,
+    # to avoid keeping stale values (e.g. food scores after a move to OBF)
     for off_field in OFF_CREATE_FIELDS:
         if off_field in product:
             product_dict[off_field] = product[off_field]
+        else:
+            product_dict[off_field] = Product._meta.get_field(off_field).get_default()
+    # renamed fields: the recent name wins over the old one (if both are present)
+    for off_field, product_field in OFF_RENAMED_FIELDS.items():
+        if off_field in product:
+            product_dict[product_field] = product[off_field]
 
     # Step 3: cleanup
     # fix product_quantity
@@ -153,6 +217,10 @@ def build_product_dict(product: JSONType, flavor) -> JSONType:
     # fix unique_scans_n (avoid null value)
     if not product_dict.get("unique_scans_n"):
         product_dict["unique_scans_n"] = 0
+    # remove NUL characters (some OxF products have them, PostgreSQL rejects them)
+    # & decode the HTML entities stored by Product Opener (e.g. &quot;)
+    for key, value in product_dict.items():
+        product_dict[key] = unescape_html_entities(remove_nul_characters(value))
 
     return product_dict
 
@@ -168,6 +236,17 @@ def generate_main_image_url(
     :return: The URL of the main image of the product or None if no image is
       available.
     """
+    # new images schema (Product Opener schema 1002+, products saved since 2025-06):
+    # the selected images are in images["selected"][image_type][lang]
+    # (the dumps mix both schemas: products are stored with the schema of their last save)
+    if "selected" in images or "uploaded" in images:
+        images = {
+            f"front_{front_lang}": front_image
+            for front_lang, front_image in (
+                images.get("selected", {}).get("front") or {}
+            ).items()
+        }
+
     image_key = None
     if f"front_{lang}" in images:
         image_key = f"front_{lang}"
@@ -196,10 +275,13 @@ def get_product(code: str, flavor: Flavor = Flavor.off) -> JSONType | None:
         password=None,
         country=Country.world,
         flavor=flavor,
-        version=APIVersion.v2,
+        # same product schema as the JSONL exports (see import_product_db)
+        # e.g. brands_tags with the "xx:" prefix
+        version=APIVersion.v3_5,
         environment=Environment[settings.ENVIRONMENT],
     )
-    return client.product.get(code)
+    # only request the fields we store (the full product is ~30x bigger)
+    return client.product.get(code, fields=OFF_API_FIELDS)
 
 
 def get_product_dict(code: str, flavor: Flavor = Flavor.off) -> JSONType | None:
@@ -224,43 +306,14 @@ def get_product_dict(code: str, flavor: Flavor = Flavor.off) -> JSONType | None:
     return {}
 
 
-def import_product_db(
-    flavor: Flavor = Flavor.off,
-    obsolete: bool = False,
-    force_update: bool = False,
-    batch_size: int = 1000,
-) -> None:
-    """Import from DB JSONL dump to create/update product table.
+def iter_dump_products(dataset, flavor: Flavor):
+    """Yield the (code, product_dict, last_modified) of the dump products to import.
 
-    :param flavor: the flavor of the dataset to import (OFF, OBF, OPFF, OPF)
-    :param obsolete: whether to import the obsolete dataset (only for OFF flavor)
-    :param force_update: whether to force update products even if they have not been modified since (but have at least one of OFF_CREATE_FIELDS to be updated)  # noqa
-    :param batch_size: the number of products to create/update in a single
-      transaction, defaults to 1000
+    Skips the products without a (valid) code, the duplicates, the products of
+    another product_type, and the products without a last_modified date (or
+    modified today).
     """
-    from open_prices.products.models import Product
-
-    print(f"Launching import_product_db (flavor={flavor}, obsolete={obsolete})")
-    existing_product_codes = set(Product.objects.values_list("code", flat=True))
-    existing_product_flavor_codes = set(
-        Product.objects.filter(source=flavor).values_list("code", flat=True)
-    )
-    print(
-        f"Number of existing Product codes (from {flavor}): {len(existing_product_flavor_codes)}"
-    )
-    dataset = ProductDataset(
-        flavor=flavor,
-        dataset_type=DatasetType.jsonl,
-        force_download=True,
-        download_newer=True,
-        obsolete=obsolete,
-    )
-
     seen_codes = set()
-    products_to_create = list()
-    products_to_update = list()
-    added_count = 0
-    updated_count = 0
     # the dataset was created after the start of the day, every product updated
     # after should be skipped, as we don't know the exact creation time of the
     # dump
@@ -279,24 +332,23 @@ def import_product_db(
             continue
         seen_codes.add(product_code)
 
-        # Some products have no "lang" field (especially non-OFF products)
-        product_lang = product.get("lang", product.get("lc", "en"))
-        # Store images & last_modified_t
-        product_images: JSONType = product.get("images", {})
-        product_last_modified_t = product.get("last_modified_t")
+        # Skip products of another product_type: stale copies of products
+        # moved to another flavor (some products have no product_type)
+        product_type = product.get("product_type")
+        if product_type and product_type != FLAVOR_PRODUCT_TYPE.get(flavor):
+            continue
 
         # Convert last_modified_t to a datetime object
         # (sometimes the field is a string, convert to int first)
+        product_last_modified_t = product.get("last_modified_t")
         if isinstance(product_last_modified_t, str):
             product_last_modified_t = int(product_last_modified_t)
-        product_source_last_modified = (
-            datetime.datetime.fromtimestamp(product_last_modified_t, tz=datetime.UTC)
-            if product_last_modified_t
-            else None
-        )
         # Skip products that have no last_modified date
-        if product_source_last_modified is None:
+        if not product_last_modified_t:
             continue
+        product_source_last_modified = datetime.datetime.fromtimestamp(
+            product_last_modified_t, tz=datetime.UTC
+        )
 
         # Skip products that have been modified today (more recent updates are
         # possible)
@@ -306,81 +358,194 @@ def import_product_db(
 
         # Build product dict to create/update
         product_dict = build_product_dict(product, flavor)
+        product_dict["code"] = product_code
+        # Some products have no "lang" field (especially non-OFF products)
+        product_lang = product.get("lang", product.get("lc", "en"))
         product_dict["image_url"] = generate_main_image_url(
-            product_code, product_images, product_lang, flavor=flavor
+            product_code, product.get("images", {}), product_lang, flavor=flavor
         )
 
-        # Case 1: new OFF product (not in OP database)
-        if product_code not in existing_product_codes:
-            product_dict["code"] = product_code
-            products_to_create.append(Product(**product_dict))
-            existing_product_codes.add(product_code)
+        yield product_code, product_dict, product_source_last_modified
+
+
+def import_product_batch(
+    batch: list, flavor: Flavor, force_update: bool = False
+) -> tuple[int, int]:
+    """Create the new products & update the existing ones of a batch.
+
+    :param batch: list of (code, product_dict, last_modified), see iter_dump_products
+    :return: the number of products added & updated
+    """
+    from open_prices.products.models import Product
+
+    codes = [code for code, _, _ in batch]
+    existing_product_codes = set(
+        Product.objects.filter(code__in=codes).values_list("code", flat=True)
+    )
+    # existing products that can be updated (see ProductQuerySet.to_update_in_sync_task)
+    products_to_sync = {
+        product.code: product
+        for product in Product.objects.to_update_in_sync_task(
+            codes=codes, flavor=flavor
+        ).only("code", "source_last_synced", *OFF_CREATE_FIELDS)
+    }
+
+    products_to_upsert = list()
+    added_count = 0
+    updated_count = 0
+    for code, product_dict, product_source_last_modified in batch:
+        # Case 1: new product (not in OP database)
+        if code not in existing_product_codes:
+            products_to_upsert.append(Product(**product_dict))
             added_count += 1
+            continue
 
         # Case 2: existing product (already in OP database)
-        else:
-            # See product/models.py:ProductQuerySet.to_update_in_sync_task
-            existing_product_filter_qs = Product.objects.to_update_in_sync_task(
-                code=product_code,
-                flavor=flavor,
-                product_source_last_modified=product_source_last_modified
-                if not force_update
-                else None,
-            ).only("id", *OFF_CREATE_FIELDS)
-            # should be at most one (Product.code field is unique)
-            existing_product_filter_qs_first = existing_product_filter_qs.first()
-            if force_update:
-                # at least 1 OFF_CREATE_FIELDS field should be different to update the product
-                if not next(
-                    (
-                        field
-                        for field in OFF_CREATE_FIELDS
-                        if getattr(existing_product_filter_qs_first, field)
-                        != product_dict.get(field)
-                    ),
-                    None,
-                ):
-                    existing_product_filter_qs_first = None
-            if existing_product_filter_qs_first:
-                products_to_update.append(
-                    Product(
-                        **{"id": existing_product_filter_qs_first.id}, **product_dict
-                    )
-                )
-                updated_count += 1
-
-        # update the database regularly
-        products_to_create_or_update = products_to_create + products_to_update
-        if (
-            len(products_to_create_or_update)
-            and len(products_to_create_or_update) % batch_size == 0
+        # (the product can be missing, e.g. if it exists with another flavor)
+        existing_product = products_to_sync.get(code)
+        if not existing_product:
+            continue
+        if force_update:
+            # at least 1 OFF_CREATE_FIELDS field should be different to update the product
+            if all(
+                getattr(existing_product, field) == product_dict.get(field)
+                for field in OFF_CREATE_FIELDS
+            ):
+                continue
+        # the product should have been modified since the last sync (or never synced)
+        elif (
+            existing_product.source_last_synced
+            and existing_product.source_last_synced >= product_source_last_modified
         ):
-            Product.objects.bulk_create(
-                products_to_create,
-                update_conflicts=True,
-                update_fields=OFF_CREATE_FIELDS,
-                unique_fields=["code"],
-            )
-            Product.objects.bulk_update(
-                products_to_update,
-                fields=OFF_UPDATE_FIELDS,
-            )
-            print(f"Products: {added_count} added, {updated_count} updated")
-            products_to_create = list()
-            products_to_update = list()
+            continue
+        products_to_upsert.append(Product(**product_dict))
+        updated_count += 1
 
-    # final database update
+    # new & existing products: a single upsert (much faster than bulk_update)
     Product.objects.bulk_create(
-        products_to_create,
+        products_to_upsert,
         update_conflicts=True,
-        update_fields=OFF_CREATE_FIELDS,
+        update_fields=OFF_UPDATE_FIELDS,
         unique_fields=["code"],
     )
-    Product.objects.bulk_update(
-        products_to_update,
-        fields=OFF_UPDATE_FIELDS,
+    return added_count, updated_count
+
+
+def get_dump_url(flavor: Flavor, obsolete: bool = False) -> str:
+    """The URL of the JSONL dump of a flavor (same as openfoodfacts.get_dataset)"""
+    file_name = DATASET_FILE_NAMES[flavor][DatasetType.jsonl]
+    if obsolete:
+        file_name = file_name.replace(".jsonl.gz", "_obsolete.jsonl.gz")
+    return f"{URLBuilder.static(flavor, Environment.org)}/data/{file_name}"
+
+
+def stream_jsonl(
+    url: str, max_retries: int = 10, retry_delay: int = 10
+) -> Iterator[JSONType]:
+    """Stream a (gzipped) JSONL file over HTTP, and yield its lines as dicts.
+
+    Nothing is saved to disk. If the connection drops, the download resumes at
+    the same byte (HTTP Range) with the same decompressor.
+
+    :param max_retries: the number of consecutive failed connections (without
+      any data received) before giving up
+    :param retry_delay: the delay (in seconds) before reconnecting
+    """
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    offset = 0
+    buffer = b""
+    retries = 0
+    while True:
+        try:
+            with http_session.get(
+                url, headers={"Range": f"bytes={offset}-"}, stream=True, timeout=120
+            ) as response:
+                if response.status_code != 206:
+                    raise RuntimeError(
+                        f"Unexpected status {response.status_code} for {url}"
+                    )
+                for chunk in response.iter_content(1 << 20):
+                    data = decompressor.decompress(chunk)
+                    # multi-member gzip: start a new decompressor on the next member
+                    while decompressor.eof and decompressor.unused_data:
+                        rest = decompressor.unused_data
+                        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                        data += decompressor.decompress(rest)
+                    offset += len(chunk)
+                    retries = 0
+                    buffer += data
+                    *lines, buffer = buffer.split(b"\n")
+                    for line in lines:
+                        if line.strip():
+                            yield json.loads(line)
+            break
+        except requests.RequestException as e:
+            retries += 1
+            if retries > max_retries:
+                raise
+            print(f"Connection lost at byte {offset} ({e}), retrying in {retry_delay}s")
+            time.sleep(retry_delay)
+    if buffer.strip():
+        yield json.loads(buffer)
+
+
+class StreamingProductDataset:
+    """Same interface as openfoodfacts.ProductDataset (iterate over the products),
+    but streams the JSONL dump instead of downloading it: no disk space needed
+    (the OFF dump doesn't fit on the server disk)."""
+
+    def __init__(self, flavor: Flavor = Flavor.off, obsolete: bool = False):
+        self.url = get_dump_url(flavor, obsolete=obsolete)
+
+    def __iter__(self) -> Iterator[JSONType]:
+        return stream_jsonl(self.url)
+
+
+def import_product_db(
+    flavor: Flavor = Flavor.off,
+    obsolete: bool = False,
+    force_update: bool = False,
+    batch_size: int = 1000,
+    stream: bool = False,
+) -> dict[str, int]:
+    """Import from DB JSONL dump to create/update product table.
+
+    :param flavor: the flavor of the dataset to import (OFF, OBF, OPFF, OPF)
+    :param obsolete: whether to import the obsolete dataset (only for OFF flavor)
+    :param force_update: whether to force update products even if they have not been modified since (but have at least one of OFF_CREATE_FIELDS to be updated)  # noqa
+    :param batch_size: the number of products to create/update in a single
+      transaction, defaults to 1000
+    :param stream: whether to stream the dump instead of downloading it first
+      (no disk space needed), defaults to False
+    :return: the number of products added & updated
+    """
+    print(
+        f"Launching import_product_db (flavor={flavor}, obsolete={obsolete}, stream={stream})"  # noqa
     )
+    if stream:
+        dataset = StreamingProductDataset(flavor=flavor, obsolete=obsolete)
+    else:
+        dataset = ProductDataset(
+            flavor=flavor,
+            dataset_type=DatasetType.jsonl,
+            force_download=True,
+            download_newer=True,
+            obsolete=obsolete,
+        )
+
+    added_count = 0
+    updated_count = 0
+    products = iter_dump_products(dataset, flavor)
+    while batch := list(itertools.islice(products, batch_size)):
+        batch_added_count, batch_updated_count = import_product_batch(
+            batch, flavor, force_update=force_update
+        )
+        added_count += batch_added_count
+        updated_count += batch_updated_count
+        print(f"Products: {added_count} added, {updated_count} updated")
+
     print(f"Products: {added_count} added, {updated_count} updated. Done!")
+    return {"added": added_count, "updated": updated_count}
 
 
 def barcode_is_valid(barcode: str) -> bool:
@@ -415,6 +580,21 @@ def barcode_fix_short_codes_from_usa(barcode: str) -> str:
         if barcode_is_valid(barcode_temp):
             return barcode_temp
     return barcode
+
+
+def normalize_language_code(language_code: str | None) -> str | None:
+    """
+    OFF expects 2-letter language codes
+    e.g. "fr" -> "fr", "nl_BE" -> "nl", "pt-BR" -> "pt"
+
+    :return: the 2-letter language code, or None if invalid
+    """
+    if not language_code:
+        return None
+    language_code = re.split(r"[_-]", language_code.strip().lower())[0]
+    if re.fullmatch(r"[a-z]{2}", language_code):
+        return language_code
+    return None
 
 
 def country_code_to_Country(country_code: str) -> Country:

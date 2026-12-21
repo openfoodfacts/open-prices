@@ -1,0 +1,8 @@
+{% extends "admin/change_list.html" %}
+
+{% block object-tools-items %}
+  {% if request.user.is_superuser %}
+    <li><a href="{% url 'admin:django_q_schedule_run_command' %}">Run a command</a></li>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
