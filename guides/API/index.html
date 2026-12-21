@@ -546,6 +546,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#rate-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate limits
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1522,6 +1533,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#rate-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate limits
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1595,6 +1617,14 @@
 </ul>
 </li>
 <li>Authentication method: Bearer token in the <code>Authorization</code> header</li>
+</ul>
+<h3 id="rate-limits">Rate limits</h3>
+<ul>
+<li>Requests are rate limited per IP address: 2 requests per second on average (120 per minute), with up to ~120 requests at once</li>
+<li>Over the limit, the API returns <code>429 Too Many Requests</code> with a <code>Retry-After</code> header: wait that many seconds before retrying</li>
+<li>Clients that keep ignoring the <code>429</code> (more than 300 errors in 10 minutes) are blocked for a day</li>
+<li>Please set a <code>User-Agent</code> with your app name and a contact (e.g. <code>MyApp/1.0 (contact@example.com)</code>), so we can reach you if needed</li>
+<li>To get a lot of data, use the <a href="../data/">daily exports</a> instead of paging through the API</li>
 </ul>
 <h2 id="license">License</h2>
 <p>Make sure you comply with the OdBL licence, mentioning the source of your data, and ensuring to avoid combining non free data you can't release legally as open data. Another requirement is contributing back any product you add using this SDK.</p>
