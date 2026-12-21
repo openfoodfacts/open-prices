@@ -206,10 +206,14 @@ class Proof(models.Model):
     )
 
     receipt_price_count = models.PositiveIntegerField(
-        verbose_name="Receipt's number of prices (user input)", blank=True, null=True
+        verbose_name="Receipt's number of prices (user input)",
+        help_text="Only for RECEIPT proofs.",
+        blank=True,
+        null=True,
     )
     receipt_price_total = models.DecimalField(
         verbose_name="Receipt's total amount (user input)",
+        help_text="Only for RECEIPT proofs.",
         max_digits=10,
         decimal_places=3,
         validators=[MinValueValidator(decimal.Decimal(0))],
@@ -218,6 +222,7 @@ class Proof(models.Model):
     )
     receipt_online_delivery_costs = models.DecimalField(
         verbose_name="Receipt's online delivery costs (user input)",
+        help_text="Only for RECEIPT proofs.",
         max_digits=10,
         decimal_places=3,
         validators=[MinValueValidator(decimal.Decimal(0))],
@@ -230,9 +235,19 @@ class Proof(models.Model):
         help_text="Whether the LLM models (receipt extraction & anonymization, "
         "price tag extraction) can run on the proof image (user choice).",
     )
-    ready_for_price_tag_validation = models.BooleanField(default=False)
+    ready_for_price_tag_validation = models.BooleanField(
+        default=False,
+        help_text="Only for PRICE_TAG proofs, and requires "
+        "ready_for_llm_processing=true (the validation relies on the LLM "
+        "extraction). false has no effect on other proof types, true is rejected.",
+    )
 
-    owner_consumption = models.BooleanField(blank=True, null=True)
+    owner_consumption = models.BooleanField(
+        blank=True,
+        null=True,
+        help_text="Only for consumption proofs (RECEIPT, GDPR_REQUEST). "
+        "false has no effect on other proof types, true is rejected.",
+    )
     owner_comment = models.TextField(blank=True, null=True)
 
     draft = models.BooleanField(default=False)
