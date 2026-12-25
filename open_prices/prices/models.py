@@ -422,19 +422,22 @@ class Price(models.Model):
             )
             if self.in_challenge(challenge)
         ]
-        # update the price (single save)
-        price_changes = [self.set_tag(tag, save=False) for tag in challenge_tag_list]
-        if any(price_changes):
-            self._change_reason = "Price.update_tags() method"
-            self.save(update_fields=["tags"])
-        # update the price's proof (single save)
-        if self.proof:
+        if not challenge_tag_list:
+            return
+        # update the price's proof first (single save)
+        # (if interrupted before the price save, the daily task tags the price)
+        if self.proof_id:
             proof_changes = [
                 self.proof.set_tag(tag, save=False) for tag in challenge_tag_list
             ]
             if any(proof_changes):
                 self.proof._change_reason = "Price.update_tags() method"
                 self.proof.save(update_fields=["tags"])
+        # update the price (single save)
+        price_changes = [self.set_tag(tag, save=False) for tag in challenge_tag_list]
+        if any(price_changes):
+            self._change_reason = "Price.update_tags() method"
+            self.save(update_fields=["tags"])
 
     def has_location(self, location_id_list: list) -> bool:
         if self.location_id and self.location_id in location_id_list:
