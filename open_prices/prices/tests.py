@@ -459,6 +459,29 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
         self.assertIn("other-tag", proof.tags)
         self.assertIn(self.challenge_ongoing_with_category.tag, proof.tags)
 
+    def test_update_tags_stale_price(self):
+        with freeze_time("2025-01-01"):  # during the challenge
+            price = PriceFactory(
+                product_code="8001505005707",
+                product=self.product_8001505005707,
+            )
+        # price is a stale copy (tags: []), the price tags change in the DB
+        price.tags = []
+        Price.objects.filter(id=price.id).update(tags=["other-tag"])
+        with freeze_time("2025-01-01"):  # during the challenge (ongoing)
+            price.update_tags()
+        # the price is re-read: the challenge tags are added, the DB tags are kept
+        price.refresh_from_db()
+        self.assertIn("other-tag", price.tags)
+        self.assertIn(self.challenge_ongoing_with_category.tag, price.tags)
+        # with a history entry per run (on create via the signal, then now)
+        self.assertEqual(
+            price.history.filter(
+                history_change_reason="Price.update_tags() method"
+            ).count(),
+            2,
+        )
+
 
 class PriceModelSaveTest(TransactionTestCase):
     @classmethod

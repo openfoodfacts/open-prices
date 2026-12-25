@@ -2,7 +2,7 @@ import decimal
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import MinValueValidator, ValidationError
-from django.db import connection, models
+from django.db import connection, models, transaction
 from django.db.models import Avg, Case, Count, F, Max, Min, Q, Value, When, signals
 from django.db.models.functions import Cast, ExtractYear
 from django.dispatch import receiver
@@ -10,6 +10,7 @@ from django.utils import timezone
 from django_q.tasks import async_task
 from openfoodfacts.barcode import normalize_barcode
 from simple_history.models import HistoricalRecords
+from simple_history.utils import bulk_update_with_history
 
 from open_prices.challenges.models import Challenge
 from open_prices.common import (
@@ -434,11 +435,23 @@ class Price(models.Model):
                 challenge_tag_list,
                 change_reason="Price.update_tags() method",
             )
-        # update the price (single save)
-        price_changes = [self.set_tag(tag, save=False) for tag in challenge_tag_list]
-        if any(price_changes):
-            self._change_reason = "Price.update_tags() method"
-            self.save(update_fields=["tags"])
+        # update the price (single update)
+        with transaction.atomic():
+            # lock & re-read the price: self is the copy queued with the task
+            # (might be stale), and the daily task might tag it too
+            price = Price.objects.select_for_update().get(id=self.id)
+            price_changes = [
+                price.set_tag(tag, save=False) for tag in challenge_tag_list
+            ]
+            if any(price_changes):
+                # bulk update with history: no Price.save() (validation)
+                bulk_update_with_history(
+                    [price],
+                    Price,
+                    ["tags"],
+                    default_change_reason="Price.update_tags() method",
+                )
+        self.tags = price.tags
 
     def has_location(self, location_id_list: list) -> bool:
         if self.location_id and self.location_id in location_id_list:
