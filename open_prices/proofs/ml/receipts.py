@@ -328,6 +328,7 @@ def get_product_codes_from_existing_prices(
 
     exact_lookup: dict[str, str] = {}
     normalized_lookup: dict[str, str] = {}
+    ambiguous_normalized_names: set[str] = set()
     for existing_name, product_code in matching_prices:
         if (
             existing_name in exact_lookup
@@ -338,7 +339,19 @@ def get_product_codes_from_existing_prices(
             )
         exact_lookup[existing_name] = product_code
         normalized_name = _normalize_product_name(existing_name)
-        if normalized_name:
+        if not normalized_name or normalized_name in ambiguous_normalized_names:
+            continue
+        if (
+            normalized_name in normalized_lookup
+            and normalized_lookup[normalized_name] != product_code
+        ):
+            logger.warning(
+                "Multiple products with the same normalized name found: %s",
+                normalized_name,
+            )
+            ambiguous_normalized_names.add(normalized_name)
+            del normalized_lookup[normalized_name]
+        else:
             normalized_lookup[normalized_name] = product_code
 
     product_lookup: dict[str, str] = {}
@@ -356,12 +369,21 @@ def get_product_codes_from_existing_prices(
             product_lookup[product_name] = normalized_lookup[normalized_query]
             continue
 
+        query_numbers = re.findall(r"\d+", normalized_query)
         best_code: str | None = None
         best_ratio = 0.0
         for normalized_candidate, candidate_code in normalized_lookup.items():
-            ratio = difflib.SequenceMatcher(
+            candidate_numbers = re.findall(r"\d+", normalized_candidate)
+            if (query_numbers or candidate_numbers) and (
+                query_numbers != candidate_numbers
+            ):
+                continue
+            matcher = difflib.SequenceMatcher(
                 None, normalized_query, normalized_candidate
-            ).ratio()
+            )
+            if matcher.real_quick_ratio() < RECEIPT_PRODUCT_NAME_FUZZY_MATCH_THRESHOLD:
+                continue
+            ratio = matcher.ratio()
             if (
                 ratio >= RECEIPT_PRODUCT_NAME_FUZZY_MATCH_THRESHOLD
                 and ratio > best_ratio

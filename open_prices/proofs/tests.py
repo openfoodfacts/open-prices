@@ -2290,6 +2290,7 @@ class GetProductCodesFromExistingPricesTest(TestCase):
                 "nutella  400g",
                 "coca-cola 1,5l",
                 "NUTELA 400G",
+                "NUTELLA 500G",
                 "NUTELLA 750G",
             ],
         )
@@ -2302,12 +2303,36 @@ class GetProductCodesFromExistingPricesTest(TestCase):
             },
         )
 
-    def test_get_product_codes_from_existing_prices_without_location(self):
+    def test_get_product_codes_from_existing_prices_excludes_ambiguous_normalized(
+        self,
+    ):
         PriceFactory(
+            product_name="Test-Juice 1L",
+            product_code="1111111111111",
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        PriceFactory(
+            product_name="Test Juice 1L",
+            product_code="2222222222222",
+            location_osm_id=self.location.osm_id,
+            location_osm_type=self.location.osm_type,
+        )
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof,
+            ["Test-Juice 1L", "TEST  JUICE 1L"],
+        )
+        self.assertEqual(product_lookup, {"Test-Juice 1L": "1111111111111"})
+
+    def test_get_product_codes_from_existing_prices_without_location(self):
+        orphan_price = PriceFactory(
             product_name="ORPHAN PRODUCT",
             product_code="3017620422003",
             location=None,
+            location_osm_id=None,
+            location_osm_type=None,
         )
+        self.assertIsNone(orphan_price.location_id)
         proof_without_location = ProofFactory(
             type=proof_constants.TYPE_RECEIPT,
             location=None,
