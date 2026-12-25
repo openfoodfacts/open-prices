@@ -399,6 +399,66 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
             self.assertIn(challenge.tag, proof.tags)
         self.assertNotIn(self.challenge_ongoing_with_location.tag, proof.tags)
 
+    def test_on_create_signal_proof_tags_history_without_price_resave(self):
+        with freeze_time("2025-01-01"):  # during the challenge
+            proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+            price_kwargs = dict(
+                proof_id=proof.id,
+                location_id=proof.location_id,
+                location_osm_id=proof.location_osm_id,
+                location_osm_type=proof.location_osm_type,
+                date=proof.date,
+                currency=proof.currency,
+            )
+            price_not_in_challenge = PriceFactory(
+                product_code="8850187002197",
+                product=self.product_8850187002197,
+                **price_kwargs,
+            )
+            price_not_in_challenge_history_count = (
+                price_not_in_challenge.history.count()
+            )
+            PriceFactory(
+                product_code="8001505005707",
+                product=self.product_8001505005707,
+                **price_kwargs,
+            )
+        # the proof tags are added in a single history entry
+        self.assertEqual(
+            proof.history.filter(
+                history_change_reason="Price.update_tags() method"
+            ).count(),
+            1,
+        )
+        # the other prices of the proof are not re-saved
+        self.assertEqual(
+            price_not_in_challenge.history.count(),
+            price_not_in_challenge_history_count,
+        )
+
+    def test_update_tags_stale_proof(self):
+        with freeze_time("2025-01-01"):  # during the challenge
+            proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+            price = PriceFactory(
+                product_code="8001505005707",
+                product=self.product_8001505005707,
+                proof=proof,
+                location_id=proof.location_id,
+                location_osm_id=proof.location_osm_id,
+                location_osm_type=proof.location_osm_type,
+                date=proof.date,
+                currency=proof.currency,
+            )
+        # price.proof is a stale copy (tags: []), the proof tags change in the DB
+        self.assertEqual(price.proof.tags, [])
+        Proof.objects.filter(id=proof.id).update(tags=["other-tag"])
+        with freeze_time("2025-01-01"):  # during the challenge (ongoing)
+            price.update_tags()
+        # the proof is re-read: the challenge tags are added, the DB tags are kept
+        proof.refresh_from_db()
+        self.assertIn("other-tag", proof.tags)
+        self.assertIn(self.challenge_ongoing_with_category.tag, proof.tags)
+
 
 class PriceModelSaveTest(TransactionTestCase):
     @classmethod
