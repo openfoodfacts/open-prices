@@ -2283,6 +2283,42 @@ class GetProductCodesFromExistingPricesTest(TestCase):
     def test_get_product_codes_from_existing_prices_no_product_names(self):
         self.assertEqual(get_product_codes_from_existing_prices(self.proof, []), {})
 
+    def test_get_product_codes_from_existing_prices_normalized_and_fuzzy(self):
+        product_lookup = get_product_codes_from_existing_prices(
+            self.proof,
+            [
+                "nutella  400g",
+                "coca-cola 1,5l",
+                "NUTELA 400G",
+                "NUTELLA 750G",
+            ],
+        )
+        self.assertEqual(
+            product_lookup,
+            {
+                "nutella  400g": "3017620422003",
+                "coca-cola 1,5l": "5449000054227",
+                "NUTELA 400G": "3017620422003",
+            },
+        )
+
+    def test_get_product_codes_from_existing_prices_without_location(self):
+        PriceFactory(
+            product_name="ORPHAN PRODUCT",
+            product_code="3017620422003",
+            location=None,
+        )
+        proof_without_location = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            location=None,
+        )
+        self.assertEqual(
+            get_product_codes_from_existing_prices(
+                proof_without_location, ["ORPHAN PRODUCT"]
+            ),
+            {},
+        )
+
 
 class CreateReceiptItemsFromProofPredictionTest(TestCase):
     def test_location_organic_only_sets_organic_for_category_items(self):

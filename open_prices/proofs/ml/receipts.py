@@ -1,6 +1,8 @@
 import copy
+import difflib
 import json
 import logging
+import re
 from typing import Literal
 
 import numpy as np
@@ -291,11 +293,18 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
     return data
 
 
+RECEIPT_PRODUCT_NAME_FUZZY_MATCH_THRESHOLD = 0.85
+
+
+def _normalize_product_name(product_name: str) -> str:
+    return re.sub(r"[^\w]+", " ", product_name.casefold()).strip()
+
+
 def get_product_codes_from_existing_prices(
     proof: Proof, product_names: list[str]
 ) -> dict[str, str]:
-    """Look up the existing (product) prices of the proof location with the same
-    product names, to get their product codes.
+    """Look up the existing (product) prices of the proof location with exact,
+    normalized, or fuzzy-matched product names, to get their product codes.
 
     :param proof: the Proof instance (its location is used)
     :param product_names: the predicted product names
@@ -303,21 +312,65 @@ def get_product_codes_from_existing_prices(
         several product codes are found for the same product name, the last
         one returned is kept (no guaranteed order).
     """
-    matching_prices = Price.objects.filter(
-        product_name__in=product_names,
-        location=proof.location,
-        type=price_constants.TYPE_PRODUCT,
+    if not proof.location or not product_names:
+        return {}
+
+    matching_prices = (
+        Price.objects.filter(
+            location=proof.location,
+            type=price_constants.TYPE_PRODUCT,
+        )
+        .has_product_name()
+        .exclude(product_code__isnull=True)
+        .exclude(product_code="")
+        .values_list("product_name", "product_code")
     )
-    product_lookup: dict[str, str] = {}
-    for price in matching_prices:
+
+    exact_lookup: dict[str, str] = {}
+    normalized_lookup: dict[str, str] = {}
+    for existing_name, product_code in matching_prices:
         if (
-            price.product_name in product_lookup
-            and product_lookup[price.product_name] != price.product_code
+            existing_name in exact_lookup
+            and exact_lookup[existing_name] != product_code
         ):
             logger.warning(
-                "Multiple products with the same name found: %s", price.product_name
+                "Multiple products with the same name found: %s", existing_name
             )
-        product_lookup[price.product_name] = price.product_code
+        exact_lookup[existing_name] = product_code
+        normalized_name = _normalize_product_name(existing_name)
+        if normalized_name:
+            normalized_lookup[normalized_name] = product_code
+
+    product_lookup: dict[str, str] = {}
+    for product_name in product_names:
+        if not product_name:
+            continue
+        if product_name in exact_lookup:
+            product_lookup[product_name] = exact_lookup[product_name]
+            continue
+
+        normalized_query = _normalize_product_name(product_name)
+        if not normalized_query:
+            continue
+        if normalized_query in normalized_lookup:
+            product_lookup[product_name] = normalized_lookup[normalized_query]
+            continue
+
+        best_code: str | None = None
+        best_ratio = 0.0
+        for normalized_candidate, candidate_code in normalized_lookup.items():
+            ratio = difflib.SequenceMatcher(
+                None, normalized_query, normalized_candidate
+            ).ratio()
+            if (
+                ratio >= RECEIPT_PRODUCT_NAME_FUZZY_MATCH_THRESHOLD
+                and ratio > best_ratio
+            ):
+                best_ratio = ratio
+                best_code = candidate_code
+        if best_code is not None:
+            product_lookup[product_name] = best_code
+
     return product_lookup
 
 
