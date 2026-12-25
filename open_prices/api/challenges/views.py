@@ -22,7 +22,7 @@ class ChallengeViewSet(
     def get_queryset(self):
         queryset = self.queryset
         if self.action == "list":
-            queryset = queryset.defer("categories_full", "labels_full")
+            queryset = queryset.defer(*Challenge.FULL_TAG_FIELDS)
         return queryset
 
     def get_serializer_class(self):

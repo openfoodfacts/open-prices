@@ -79,6 +79,8 @@ class ChallengeQuerySet(models.QuerySet):
 
 
 class Challenge(models.Model):
+    FULL_TAG_FIELDS = ["categories_full", "labels_full"]
+
     title = models.CharField(max_length=200, blank=True, null=True)
     icon = models.CharField(max_length=20, blank=True, null=True)
     subtitle = models.CharField(max_length=200, blank=True, null=True)
