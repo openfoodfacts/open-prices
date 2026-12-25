@@ -23,6 +23,9 @@ class ChallengeListApiTest(TestCase):
         # extra fields: status, tag
         self.assertIn("status", response.data["items"][0])
         self.assertIn("tag", response.data["items"][0])
+        # big fields excluded
+        self.assertNotIn("categories_full", response.data["items"][0])
+        self.assertNotIn("labels_full", response.data["items"][0])
 
     def test_challenge_list_query_count(self):
         location_1 = LocationFactory()
@@ -179,6 +182,9 @@ class ChallengeDetailApiTest(TestCase):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], self.challenge.id)
+        # big fields included
+        self.assertIn("categories_full", response.data)
+        self.assertIn("labels_full", response.data)
 
 
 class ChallengeUpdateApiTest(TestCase):
