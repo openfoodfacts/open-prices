@@ -236,7 +236,8 @@ class Challenge(models.Model):
         self.save(update_fields=["labels_full"])
 
     def location_id_list(self):
-        return list(self.locations.values_list("id", flat=True))
+        # .all() to use the prefetched locations if available (avoids a query)
+        return [location.id for location in self.locations.all()]
 
     def reset_price_tags(self):
         from open_prices.prices.models import Price

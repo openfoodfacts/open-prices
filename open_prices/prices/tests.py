@@ -375,6 +375,30 @@ class PriceChallengeQuerySetAndPropertyAndSignalTest(TestCase):
                     f"challenge-{self.challenge_ongoing_with_location.id}", price.tags
                 )
 
+    def test_on_create_signal_proof_tags(self):
+        with freeze_time("2025-01-01"):  # during the challenge
+            proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+            PriceFactory(
+                product_code="8001505005707",
+                product=self.product_8001505005707,
+                proof_id=proof.id,
+                location_id=proof.location_id,
+                location_osm_id=proof.location_osm_id,
+                location_osm_type=proof.location_osm_type,
+                date=proof.date,
+                currency=proof.currency,
+            )
+        proof.refresh_from_db()
+        # the proof gets the tags of all the challenges its price is in
+        for challenge in [
+            self.challenge_ongoing_with_category,
+            self.challenge_ongoing_with_label,
+            self.challenge_ongoing_with_category_and_label,
+            self.challenge_ongoing_with_brand,
+        ]:
+            self.assertIn(challenge.tag, proof.tags)
+        self.assertNotIn(self.challenge_ongoing_with_location.tag, proof.tags)
+
 
 class PriceModelSaveTest(TransactionTestCase):
     @classmethod
