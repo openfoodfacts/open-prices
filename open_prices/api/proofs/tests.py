@@ -1580,6 +1580,12 @@ class PriceTagListApiTest(TestCase):
             tags=["invalid"],
             status=proof_constants.PriceTagStatus.deleted,
         )
+        cls.proof_draft = ProofFactory(
+            type=proof_constants.TYPE_PRICE_TAG,
+            owner=cls.user_session.user.user_id,
+            draft=True,
+        )
+        cls.price_tag_draft = PriceTagFactory(proof=cls.proof_draft)
 
     def test_price_tag_list(self):
         # Check that we can access price tags anonymously
@@ -1597,6 +1603,22 @@ class PriceTagListApiTest(TestCase):
         self.assertEqual(response.data["items"][0]["price_id"], self.price.id)
         self.assertEqual(response.data["items"][1]["id"], self.price_tag_2.id)
         self.assertIsNone(response.data["items"][1]["price_id"])
+
+    def test_price_tag_list_excludes_draft_proofs(self):
+        for url in [
+            self.url,
+            self.url + f"?proof__owner={self.user_session.user.user_id}",
+        ]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn(
+                    self.price_tag_draft.id,
+                    [item["id"] for item in response.data["items"]],
+                )
+        # proof_id: draft proofs are not valid choices
+        response = self.client.get(self.url + f"?proof_id={self.proof_draft.id}")
+        self.assertEqual(response.status_code, 400)
 
     def test_price_tag_list_default_order_by_created(self):
         response = self.client.get(self.url)
@@ -1829,6 +1851,13 @@ class PriceTagDetailApiTest(TestCase):
         self.assertEqual(response.data["price_id"], self.price.id)
         self.assertIn("image_path", response.data)  # but will return a 404
 
+    def test_price_tag_detail_draft_proof_not_found(self):
+        proof_draft = ProofFactory(type=proof_constants.TYPE_PRICE_TAG, draft=True)
+        price_tag_draft = PriceTagFactory(proof=proof_draft)
+        url = reverse("api:price-tags-detail", args=[price_tag_draft.id])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 404)
+
 
 class PriceTagCreateApiTest(TestCase):
     @classmethod
@@ -1939,6 +1968,20 @@ class PriceTagUpdateApiTest(TestCase):
         self.assertEqual(
             response.data, {"detail": "Authentication credentials were not provided."}
         )
+
+    def test_price_tag_update_draft_proof_not_found(self):
+        proof_draft = ProofFactory(type=proof_constants.TYPE_PRICE_TAG, draft=True)
+        price_tag_draft = PriceTagFactory(proof=proof_draft)
+        url = reverse("api:price-tags-detail", args=[price_tag_draft.id])
+        response = self.client.patch(
+            url,
+            data={"bounding_box": self.new_bounding_box},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+        price_tag_draft.refresh_from_db()
+        self.assertNotEqual(price_tag_draft.bounding_box, self.new_bounding_box)
 
     def test_price_tag_create_update_read_only_fields(self):
         self.assertNotEqual(self.price_tag.bounding_box, self.new_bounding_box)
@@ -2232,6 +2275,18 @@ class PriceTagDeleteApiTest(TestCase):
         self.assertEqual(
             response.data, {"detail": "Cannot delete price tag with associated prices."}
         )
+
+    def test_price_tag_delete_draft_proof_not_found(self):
+        proof_draft = ProofFactory(type=proof_constants.TYPE_PRICE_TAG, draft=True)
+        price_tag_draft = PriceTagFactory(proof=proof_draft)
+        url = reverse("api:price-tags-detail", args=[price_tag_draft.id])
+        response = self.client.delete(
+            url,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 404)
+        price_tag_draft.refresh_from_db()
+        self.assertIsNone(price_tag_draft.status)
 
     def test_price_tag_delete(self):
         response = self.client.delete(
