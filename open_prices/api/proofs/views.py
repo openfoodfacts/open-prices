@@ -152,8 +152,10 @@ def base_upload(request: Request, draft: bool = False) -> Response:
         date=serializer.validated_data.get("date"),
     ).first()
     if duplicate_proof:
-        # We remove the uploaded file as it's a duplicate
+        # We remove the uploaded file (& its thumbnail) as it's a duplicate
         (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
+        if image_thumb_path:
+            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
         response_status_code = status.HTTP_200_OK
         # see note in common/openfoodfacts.py
         if common_openfoodfacts.is_smoothie_app_version_leq_4_20(source):
