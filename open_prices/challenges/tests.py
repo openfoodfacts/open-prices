@@ -322,6 +322,14 @@ class ChallengePropertyTest(TestCase):
         self.challenge_ongoing.set_price_tags()
         self.assertEqual(Price.objects.has_tag(self.challenge_ongoing.tag).count(), 5)
         self.assertIn("test", self.price_with_existing_tag.tags)
+        # with a history entry per tagged price
+        price_history_qs = Price.history.filter(
+            history_change_reason="Challenge.set_price_tags() method"
+        )
+        self.assertEqual(price_history_qs.count(), 5)
+        # run again: no new tag, no new history entry
+        self.challenge_ongoing.set_price_tags()
+        self.assertEqual(price_history_qs.count(), 5)
 
     def test_set_proof_tags(self):
         self.assertEqual(Proof.objects.count(), 3)

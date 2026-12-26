@@ -257,8 +257,10 @@ class Challenge(models.Model):
         from open_prices.prices.models import Price
 
         # TODO: manage cases where prices/proofs are removed from the challenge
-        Price.objects.in_challenge(self).exclude(tags__contains=[self.tag]).update(
-            tags=Func(F("tags"), Value(self.tag), function="array_append")
+        history.add_tags_with_history(
+            Price.objects.in_challenge(self),
+            [self.tag],
+            change_reason="Challenge.set_price_tags() method",
         )
 
     def set_proof_tags(self):

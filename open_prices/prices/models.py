@@ -434,11 +434,14 @@ class Price(models.Model):
                 challenge_tag_list,
                 change_reason="Price.update_tags() method",
             )
-        # update the price (single save)
-        price_changes = [self.set_tag(tag, save=False) for tag in challenge_tag_list]
-        if any(price_changes):
-            self._change_reason = "Price.update_tags() method"
-            self.save(update_fields=["tags"])
+        # update the price
+        # (re-read & locked: self is the copy queued with the task, might be stale)
+        history.add_tags_with_history(
+            Price.objects.filter(id=self.id),
+            challenge_tag_list,
+            change_reason="Price.update_tags() method",
+        )
+        self.refresh_from_db(fields=["tags"])
 
     def has_location(self, location_id_list: list) -> bool:
         if self.location_id and self.location_id in location_id_list:
