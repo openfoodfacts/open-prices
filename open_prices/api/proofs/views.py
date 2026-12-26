@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import PIL.Image
 from django.conf import settings
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
@@ -75,25 +74,19 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             {"file": ["This field is required."]},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if file.content_type and file.content_type.startswith("image"):
-        try:
-            # open() only reads the header: load() decodes the image
-            # (to also detect images truncated in their body)
-            with PIL.Image.open(file) as img:
-                img.load()
-        except (OSError, PIL.Image.DecompressionBombError):
-            return Response(
-                {
-                    "file": [
-                        "Upload a valid image. The file is not an image or is corrupted."
-                    ]
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        finally:
-            file.seek(0)
     # NOTE: image will be stored even if the proof serializer fails...
-    file_path, mimetype, image_thumb_path = store_file(file)
+    try:
+        # the file type is detected from its content (must be an allowed image)
+        file_path, mimetype, image_thumb_path = store_file(file)
+    except ValueError:
+        return Response(
+            {
+                "file": [
+                    "Upload a valid image. The file is not an image or is corrupted."
+                ]
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     image_md5_hash = compute_file_md5(file)
     proof_create_data = {
         "file_path": file_path,
