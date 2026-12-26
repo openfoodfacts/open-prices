@@ -56,6 +56,7 @@ from open_prices.proofs.ml.price_tags import (
     LabelPrice,
     create_price_tags_from_proof_prediction,
     extract_from_price_tag,
+    fix_extracted_barcode,
     run_and_save_price_tag_classification_from_id,
     run_and_save_price_tag_detection,
     run_and_save_price_tag_extraction,
@@ -1486,6 +1487,26 @@ class MLModelTest(TestCase):
                 price_tag=price_tag, type=proof_constants.PRICE_TAG_EXTRACTION_TYPE
             ).exists()
         )
+
+
+class PriceTagFixExtractedBarcodeTest(TestCase):
+    def test_fix_extracted_barcode(self):
+        for currency, barcode, expected_barcode in [
+            # USA & Canada: add the missing check digit
+            ("USD", "9948252990", "0099482529901"),  # 10 digits
+            ("CAD", "9948252440", "0099482524401"),  # 10 digits (price_tag_id 345747)
+            ("CAD", "66159400032", "0661594000328"),  # 11 digits (price_tag_id 345991)
+            # already valid: unchanged
+            ("CAD", "0099482524401", "0099482524401"),
+            # other currencies: only normalized
+            ("EUR", "9948252440", "0009948252440"),
+            (None, "9948252440", "0009948252440"),
+        ]:
+            with self.subTest(currency=currency, barcode=barcode):
+                self.assertEqual(
+                    fix_extracted_barcode(barcode, Proof(currency=currency)),
+                    expected_barcode,
+                )
 
 
 class PriceTagExtractionNotReadyForLLMProcessingTest(TestCase):

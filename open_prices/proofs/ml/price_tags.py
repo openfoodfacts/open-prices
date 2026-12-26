@@ -492,8 +492,8 @@ def fix_extracted_barcode(barcode: str, proof: Proof) -> str:
     """
     # only fix barcodes that are not valid
     if len(barcode) < 13 and not common_openfoodfacts.barcode_is_valid(barcode):
-        # in the USA, some barcodes are not "complete"
-        if proof.currency == "USD":
+        # in the USA & Canada, some barcodes are not "complete"
+        if proof.currency in ("USD", "CAD"):
             barcode = common_openfoodfacts.barcode_fix_short_codes_from_usa(barcode)
     return normalize_barcode(barcode)
 
