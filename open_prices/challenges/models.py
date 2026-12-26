@@ -41,10 +41,14 @@ def add_tag_with_history(
                     .values("id")
                 )
             )
-            for obj in obj_list:
-                obj.tags.append(tag)
+            # check again on the locked objects: the subquery might have run
+            # before another transaction (holding the lock) added the tag
+            obj_list_changed = [obj for obj in obj_list if obj.set_tag(tag, save=False)]
             bulk_update_with_history(
-                obj_list, model, ["tags"], default_change_reason=change_reason
+                obj_list_changed,
+                model,
+                ["tags"],
+                default_change_reason=change_reason,
             )
 
 
