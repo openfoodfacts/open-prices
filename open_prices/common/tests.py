@@ -120,6 +120,30 @@ class OpenFoodFactsTest(TestCase):
     def setUpTestData(cls):
         pass
 
+    @patch("open_prices.common.openfoodfacts.API")
+    def test_create_or_update_product_in_off_code_and_comment_not_overridden(
+        self, mock_api
+    ):
+        update_params = {
+            "product_name": "Test product",
+            "countries": "fr",
+            "code": "3017620422003",
+            "comment": "not me",
+        }
+        common_openfoodfacts.create_or_update_product_in_off(
+            "8001505005707", owner="user", update_params=update_params
+        )
+        mock_api.return_value.product.update.assert_called_once_with(
+            {
+                "product_name": "Test product",
+                "countries": "en:france",
+                "code": "8001505005707",
+                "comment": "[Open Prices, user: user]",
+            }
+        )
+        # the update_params passed are not modified
+        self.assertEqual(update_params["countries"], "fr")
+
     def test_barcode_is_valid(self):
         for BARCODE_OK in ["8001505005707"]:
             self.assertTrue(common_openfoodfacts.barcode_is_valid(BARCODE_OK))
