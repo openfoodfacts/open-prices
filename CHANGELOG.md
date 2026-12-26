@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.126.1](https://github.com/openfoodfacts/open-prices/compare/v1.126.0...v1.126.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **Price Tags:** API: exclude the price tags of draft proofs ([#1803](https://github.com/openfoodfacts/open-prices/issues/1803)) ([928e5e8](https://github.com/openfoodfacts/open-prices/commit/928e5e8b7a4992e614c82abb7f3003ea5b27dcc6))
+* **Receipt Items:** API: exclude the receipt items of draft proofs ([#1804](https://github.com/openfoodfacts/open-prices/issues/1804)) ([9db421f](https://github.com/openfoodfacts/open-prices/commit/9db421f66860e85ce682ae376a4f0672086a23a7))
+
+
+### Technical
+
+* **Challenges:** API: remove categories_full & labels_full from the list ([#1797](https://github.com/openfoodfacts/open-prices/issues/1797)) ([422ff24](https://github.com/openfoodfacts/open-prices/commit/422ff240513c5d2f4c47b8deeea5c42b6306996f))
+* **Challenges:** Price matching: single source of truth (queryset) & fewer queries ([#1798](https://github.com/openfoodfacts/open-prices/issues/1798)) ([b994f25](https://github.com/openfoodfacts/open-prices/commit/b994f25d9b619017490f1b4804e9907a70623fa3))
+* **Prices:** challenge tags: add them with history, without Price.save() ([#1802](https://github.com/openfoodfacts/open-prices/issues/1802)) ([4ffcedd](https://github.com/openfoodfacts/open-prices/commit/4ffceddc4e85fc92288a6c93b4bb53d9e5d64ab9))
+* **Proofs:** challenge tags: add them with history, without Proof.save() ([#1800](https://github.com/openfoodfacts/open-prices/issues/1800)) ([1aeb521](https://github.com/openfoodfacts/open-prices/commit/1aeb52109d5a453c88283f68e49ffea12c2d70e9))
+
 ## [1.126.0](https://github.com/openfoodfacts/open-prices/compare/v1.125.0...v1.126.0) (2026-12-21)
 
 
