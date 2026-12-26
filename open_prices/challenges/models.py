@@ -9,8 +9,8 @@ from django.utils import timezone
 
 from open_prices.challenges import constants as challenge_constants
 from open_prices.challenges import validators as challenge_validators
+from open_prices.common import history, utils
 from open_prices.common import openfoodfacts as common_openfoodfacts
-from open_prices.common import utils
 from open_prices.locations.models import Location
 
 
@@ -265,8 +265,10 @@ class Challenge(models.Model):
         from open_prices.proofs.models import Proof
 
         # TODO: manage cases where prices/proofs are removed from the challenge
-        Proof.objects.in_challenge(self).exclude(tags__contains=[self.tag]).update(
-            tags=Func(F("tags"), Value(self.tag), function="array_append")
+        history.add_tags_with_history(
+            Proof.objects.in_challenge(self),
+            [self.tag],
+            change_reason="Challenge.set_proof_tags() method",
         )
 
     def calculate_stats(self):

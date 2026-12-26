@@ -424,15 +424,16 @@ class Price(models.Model):
         ]
         if not challenge_tag_list:
             return
-        # update the price's proof first (single save)
+        # update the price's proof first (single update)
         # (if interrupted before the price save, the daily task tags the price)
+        # (re-read & locked: self.proof is the copy queued with the task, might
+        # be stale. No Proof.save(): its post_save re-saves all the proof prices)
         if self.proof_id:
-            proof_changes = [
-                self.proof.set_tag(tag, save=False) for tag in challenge_tag_list
-            ]
-            if any(proof_changes):
-                self.proof._change_reason = "Price.update_tags() method"
-                self.proof.save(update_fields=["tags"])
+            history.add_tags_with_history(
+                Proof.objects.filter(id=self.proof_id),
+                challenge_tag_list,
+                change_reason="Price.update_tags() method",
+            )
         # update the price (single save)
         price_changes = [self.set_tag(tag, save=False) for tag in challenge_tag_list]
         if any(price_changes):
