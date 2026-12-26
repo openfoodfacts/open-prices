@@ -554,7 +554,9 @@ class ReceiptItemViewSet(
     mixins.DestroyModelMixin,
     viewsets.GenericViewSet,
 ):
-    queryset = ReceiptItem.objects.all()
+    queryset = ReceiptItem.objects.filter(
+        proof__draft=False  # draft proofs are private to their owner
+    )
     serializer_class = ReceiptItemFullSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
     http_method_names = ["get", "post", "patch", "delete"]
@@ -573,11 +575,7 @@ class ReceiptItemViewSet(
             # We need to prefetch the price object if it exists to validate the
             # price_id field, and the proof object to validate the proof_id
             # field
-            return (
-                ReceiptItem.objects.select_related("proof")
-                .select_related("price")
-                .all()
-            )
+            return self.queryset.select_related("proof").select_related("price")
         return super().get_queryset()
 
     def create(self, request: Request, *args, **kwargs):

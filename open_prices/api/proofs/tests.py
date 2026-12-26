@@ -1730,6 +1730,28 @@ class ReceiptItemListApiTest(TestCase):
         cls.receipt_item_3 = ReceiptItemFactory(
             proof=ProofFactory(type=proof_constants.TYPE_RECEIPT)
         )
+        cls.proof_draft = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            owner=cls.user_session.user.user_id,
+            draft=True,
+        )
+        cls.receipt_item_draft = ReceiptItemFactory(proof=cls.proof_draft)
+
+    def test_receipt_item_list_excludes_draft_proofs(self):
+        for url in [
+            self.url,
+            self.url + f"?proof__owner={self.user_session.user.user_id}",
+        ]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn(
+                    self.receipt_item_draft.id,
+                    [item["id"] for item in response.data["items"]],
+                )
+        # proof_id: draft proofs are not valid choices
+        response = self.client.get(self.url + f"?proof_id={self.proof_draft.id}")
+        self.assertEqual(response.status_code, 400)
 
     def test_receipt_item_list_filter_by_proof(self):
         # proof_id
@@ -1781,6 +1803,29 @@ class ReceiptItemCreateUpdateApiTest(TestCase):
         cls.receipt_item = ReceiptItemFactory(proof=cls.proof)
         cls.url_list = reverse("api:receipt-items-list")
         cls.url_detail = reverse("api:receipt-items-detail", args=[cls.receipt_item.id])
+        cls.proof_draft = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        cls.receipt_item_draft = ReceiptItemFactory(proof=cls.proof_draft)
+        cls.url_detail_draft = reverse(
+            "api:receipt-items-detail", args=[cls.receipt_item_draft.id]
+        )
+
+    def test_receipt_item_draft_proof_not_found(self):
+        response = self.client.get(self.url_detail_draft)
+        self.assertEqual(response.status_code, 404)
+        response = self.client.patch(
+            self.url_detail_draft,
+            data={"order": 99},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+        response = self.client.delete(
+            self.url_detail_draft,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.receipt_item_draft.refresh_from_db()  # not deleted
+        self.assertNotEqual(self.receipt_item_draft.order, 99)
 
     def test_receipt_item_create_with_price(self):
         response = self.client.post(
