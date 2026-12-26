@@ -1491,11 +1491,15 @@ class MLModelTest(TestCase):
 
 class PriceTagFixExtractedBarcodeTest(TestCase):
     def test_fix_extracted_barcode(self):
+        ProductFactory(code="9403142002467")
         for currency, barcode, expected_barcode in [
             # USA & Canada: add the missing check digit
             ("USD", "9948252990", "0099482529901"),  # 10 digits
             ("CAD", "9948252440", "0099482524401"),  # 10 digits (price_tag_id 345747)
             ("CAD", "66159400032", "0661594000328"),  # 11 digits (price_tag_id 345991)
+            # Canada, 12 digits: only if the product exists
+            ("CAD", "940314200246", "9403142002467"),  # price_tag_id 358837
+            ("CAD", "063211111791", "0063211111791"),  # price_tag_id 352210
             # already valid: unchanged
             ("CAD", "0099482524401", "0099482524401"),
             # other currencies: only normalized
