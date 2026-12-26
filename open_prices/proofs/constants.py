@@ -10,8 +10,11 @@ TYPE_CHOICES = [(key, key) for key in TYPE_LIST]
 
 # Upload: allowed image formats (detected by Pillow from the file content,
 # the content type sent by the client is ignored)
-IMAGE_FORMAT_LIST = ["JPEG", "PNG", "WEBP"]
-# Pillow format -> (extension, mimetype)
+# HEIF: HEIC/HEIF photos (iPhones, some Android phones), opened by pillow-heif
+IMAGE_FORMAT_LIST = ["JPEG", "PNG", "WEBP", "HEIF", "AVIF"]
+# Formats not displayed by all browsers: converted to WebP before being stored
+IMAGE_FORMAT_CONVERT_TO_WEBP_LIST = ["HEIF", "AVIF"]
+# Pillow format -> (extension, mimetype), for the formats stored as is
 # MPO: multi-picture JPEG, taken by many phones (opened by the JPEG plugin)
 IMAGE_FORMAT_EXTENSION_MIMETYPE = {
     "JPEG": (".jpg", "image/jpeg"),
@@ -19,6 +22,9 @@ IMAGE_FORMAT_EXTENSION_MIMETYPE = {
     "PNG": (".png", "image/png"),
     "WEBP": (".webp", "image/webp"),
 }
+# Conversion to WebP
+IMAGE_WEBP_QUALITY = 80
+IMAGE_WEBP_MAX_SIZE = 16383  # max width & height of a WebP image
 
 # SINGLE_SHOP: same location, date & currency
 TYPE_GROUP_SINGLE_SHOP = "SINGLE_SHOP"

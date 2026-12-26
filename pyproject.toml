@@ -25,6 +25,7 @@ dependencies = [
   "openfoodfacts[ml,redis]>=5.1.0,<6.0",
   "osmpythontools>=0.3.6,<0.4.0",
   "pillow==13.0.0",
+  "pillow-heif==1.9.0",
   "psycopg2-binary>=2.9.9,<2.10.0",
   "pydantic>=2.13.0",
   "pydantic-ai-slim[openai]>=1.107.7,<2.0.0",
