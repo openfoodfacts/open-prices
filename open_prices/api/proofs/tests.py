@@ -685,6 +685,7 @@ class ProofUploadApiTest(TestCase):
                 self.assertEqual(response.data["source"], result)
                 self.assertEqual(Proof.objects.last().source, result)
 
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_duplicate(self):
         data_1 = self.data.copy()
         # We need to create again the image so that it's a different file
@@ -723,6 +724,15 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], proof_id)
         self.assertEqual(response.data.get("detail"), "duplicate")
+        # the duplicate image & its thumbnail are removed: only the first ones remain
+        self.assertEqual(
+            sorted(
+                str(path.relative_to(settings.IMAGES_DIR))
+                for path in settings.IMAGES_DIR.rglob("*")
+                if path.is_file()
+            ),
+            sorted([response.data["file_path"], response.data["image_thumb_path"]]),
+        )
 
         # Different date => create a new proof
         response = self.client.post(
