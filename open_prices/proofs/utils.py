@@ -64,6 +64,10 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> None:
     The image is rotated according to its EXIF orientation, and its
     metadata (EXIF, XMP: GPS position...) is not kept (only the ICC profile).
     """
+    # TODO: the EXIF data is lost after this conversion (the original file
+    # is not kept). To use it later (ex: suggest a location from the GPS
+    # position, or the date), extract it before (img.getexif()) and store it
+    # in a private field: never in the stored image, which is public.
     icc_profile = img.info.get("icc_profile")
     image = ImageOps.exif_transpose(img)
     if image.mode not in ("RGB", "RGBA"):
