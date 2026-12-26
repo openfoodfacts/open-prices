@@ -2,54 +2,16 @@ from datetime import datetime, timedelta
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import ValidationError
-from django.db import models, transaction
+from django.db import models
 from django.db.models import Case, Count, F, Func, Q, Value, When, signals
 from django.dispatch import receiver
 from django.utils import timezone
-from simple_history.utils import bulk_update_with_history
 
 from open_prices.challenges import constants as challenge_constants
 from open_prices.challenges import validators as challenge_validators
+from open_prices.common import history, utils
 from open_prices.common import openfoodfacts as common_openfoodfacts
-from open_prices.common import utils
 from open_prices.locations.models import Location
-
-
-def get_id_list_without_tag(queryset: models.QuerySet, tag: str) -> list[int]:
-    return list(queryset.exclude(tags__contains=[tag]).values_list("id", flat=True))
-
-
-def add_tag_with_history(
-    queryset: models.QuerySet, tag: str, change_reason: str, batch_size: int = 500
-):
-    """
-    Add the tag to the queryset objects that don't have it yet, with a history
-    entry (bulk update: no save() & no post_save signal)
-    - in batches: each batch is re-read through the queryset (the objects
-    might not match anymore, or might have the tag already) & locked
-    - the full objects are loaded (the history entry copies all their fields)
-    """
-    model = queryset.model
-    id_list = get_id_list_without_tag(queryset, tag)
-    for i in range(0, len(id_list), batch_size):
-        with transaction.atomic():
-            # the queryset might have a DISTINCT (not allowed with FOR UPDATE)
-            obj_list = list(
-                model.objects.select_for_update().filter(
-                    id__in=queryset.exclude(tags__contains=[tag])
-                    .filter(id__in=id_list[i : i + batch_size])
-                    .values("id")
-                )
-            )
-            # check again on the locked objects: the subquery might have run
-            # before another transaction (holding the lock) added the tag
-            obj_list_changed = [obj for obj in obj_list if obj.set_tag(tag, save=False)]
-            bulk_update_with_history(
-                obj_list_changed,
-                model,
-                ["tags"],
-                default_change_reason=change_reason,
-            )
 
 
 class ChallengeQuerySet(models.QuerySet):
@@ -301,9 +263,9 @@ class Challenge(models.Model):
         from open_prices.proofs.models import Proof
 
         # TODO: manage cases where prices/proofs are removed from the challenge
-        add_tag_with_history(
+        history.add_tags_with_history(
             Proof.objects.in_challenge(self),
-            self.tag,
+            [self.tag],
             change_reason="Challenge.set_proof_tags() method",
         )
 

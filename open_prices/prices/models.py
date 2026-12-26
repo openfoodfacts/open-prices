@@ -2,7 +2,7 @@ import decimal
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.validators import MinValueValidator, ValidationError
-from django.db import connection, models, transaction
+from django.db import connection, models
 from django.db.models import Avg, Case, Count, F, Max, Min, Q, Value, When, signals
 from django.db.models.functions import Cast, ExtractYear
 from django.dispatch import receiver
@@ -10,7 +10,6 @@ from django.utils import timezone
 from django_q.tasks import async_task
 from openfoodfacts.barcode import normalize_barcode
 from simple_history.models import HistoricalRecords
-from simple_history.utils import bulk_update_with_history
 
 from open_prices.challenges.models import Challenge
 from open_prices.common import (
@@ -427,23 +426,14 @@ class Price(models.Model):
             return
         # update the price's proof first (single update)
         # (if interrupted before the price save, the daily task tags the price)
+        # (re-read & locked: self.proof is the copy queued with the task, might
+        # be stale. No Proof.save(): its post_save re-saves all the proof prices)
         if self.proof_id:
-            with transaction.atomic():
-                # lock & re-read the proof: self.proof is the copy queued with
-                # the task (might be stale), and other tasks might tag it too
-                proof = Proof.objects.select_for_update().get(id=self.proof_id)
-                proof_changes = [
-                    proof.set_tag(tag, save=False) for tag in challenge_tag_list
-                ]
-                if any(proof_changes):
-                    # bulk update with history: no Proof.save() (validation)
-                    # & no post_save signal (re-save of all the proof prices)
-                    bulk_update_with_history(
-                        [proof],
-                        Proof,
-                        ["tags"],
-                        default_change_reason="Price.update_tags() method",
-                    )
+            history.add_tags_with_history(
+                Proof.objects.filter(id=self.proof_id),
+                challenge_tag_list,
+                change_reason="Price.update_tags() method",
+            )
         # update the price (single save)
         price_changes = [self.set_tag(tag, save=False) for tag in challenge_tag_list]
         if any(price_changes):

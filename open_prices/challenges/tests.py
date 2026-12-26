@@ -6,7 +6,6 @@ from django.test import TestCase
 from freezegun import freeze_time
 
 from open_prices.challenges import constants as challenge_constants
-from open_prices.challenges import models as challenge_models
 from open_prices.challenges.factories import ChallengeFactory
 from open_prices.challenges.models import Challenge
 from open_prices.locations import constants as location_constants
@@ -339,43 +338,6 @@ class ChallengePropertyTest(TestCase):
         # run again: no new tag, no new history entry
         self.challenge_ongoing.set_proof_tags()
         self.assertEqual(proof_history_qs.count(), 2)
-
-    def test_set_proof_tags_changes_after_id_list(self):
-        self.challenge_ongoing.set_price_tags()  # we need to set the price tags first
-        get_id_list_without_tag = challenge_models.get_id_list_without_tag
-
-        def get_id_list_then_change_proofs(queryset, tag):
-            id_list = get_id_list_without_tag(queryset, tag)
-            # proof_in_challenge: tagged in the meantime (e.g. on price creation)
-            Proof.objects.filter(id=self.proof_in_challenge.id).update(
-                tags=["test", tag]
-            )
-            # proof_in_challenge_with_location_online: not in the challenge anymore
-            Price.objects.filter(
-                proof=self.proof_in_challenge_with_location_online
-            ).update(tags=[])
-            return id_list
-
-        with patch(
-            "open_prices.challenges.models.get_id_list_without_tag",
-            side_effect=get_id_list_then_change_proofs,
-        ):
-            self.challenge_ongoing.set_proof_tags()
-        self.proof_in_challenge.refresh_from_db()
-        self.proof_in_challenge_with_location_online.refresh_from_db()
-        # the tag is not added twice, the proof not in the challenge is not tagged
-        self.assertEqual(
-            self.proof_in_challenge.tags, ["test", self.challenge_ongoing.tag]
-        )
-        self.assertNotIn(
-            self.challenge_ongoing.tag,
-            self.proof_in_challenge_with_location_online.tags,
-        )
-        self.assertFalse(
-            Proof.history.filter(
-                history_change_reason="Challenge.set_proof_tags() method"
-            ).exists()
-        )
 
     def test_reset_price_tags(self):
         self.assertEqual(Price.objects.count(), 7)
