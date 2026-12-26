@@ -430,8 +430,10 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         # without currency: OK
+        # (each upload reads the file: new image, different color to avoid duplicates)
         data = self.data.copy()
         del data["currency"]
+        data["file"] = create_fake_image(color="red")
         response = self.client.post(
             self.url,
             data,
@@ -442,6 +444,7 @@ class ProofUploadApiTest(TestCase):
         # without date: OK
         data = self.data.copy()
         del data["date"]
+        data["file"] = create_fake_image(color="blue")
         response = self.client.post(
             self.url,
             data,
@@ -453,6 +456,7 @@ class ProofUploadApiTest(TestCase):
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
+        data["file"] = create_fake_image(color="green")
         response = self.client.post(
             self.url,
             data,
@@ -464,8 +468,8 @@ class ProofUploadApiTest(TestCase):
     def test_proof_create_anonymous(self):
         response = self.client.post(self.url, self.data)
         self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.data["file_path"] is not None)
-        self.assertTrue(response.data["image_thumb_path"] is None)  # .bin
+        self.assertTrue(response.data["file_path"].endswith(".webp"))
+        self.assertTrue(response.data["image_thumb_path"] is not None)
         self.assertEqual(response.data["currency"], "EUR")
         self.assertEqual(response.data["price_count"], 0)  # ignored
         self.assertEqual(response.data["owner"], settings.ANONYMOUS_USER_ID)
@@ -478,8 +482,8 @@ class ProofUploadApiTest(TestCase):
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.data["file_path"] is not None)
-        self.assertTrue(response.data["image_thumb_path"] is None)  # .bin
+        self.assertTrue(response.data["file_path"].endswith(".webp"))
+        self.assertTrue(response.data["image_thumb_path"] is not None)
         self.assertEqual(response.data["currency"], "EUR")
         self.assertEqual(response.data["price_count"], 0)  # ignored
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
@@ -510,6 +514,7 @@ class ProofUploadApiTest(TestCase):
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
+        data["file"] = create_fake_image(color="red")  # new image
         response = self.client.post(
             self.url,
             {**data, "location_id": location_online.id},
@@ -518,13 +523,31 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"]["id"], location_online.id)
 
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_with_invalid_image(self):
         # JPEG truncated in its body (valid header): only detected when decoding
         jpeg_fp = BytesIO()
         Image.effect_noise((200, 200), 50).convert("RGB").save(jpeg_fp, format="JPEG")
         jpeg_content = jpeg_fp.getvalue()
+        # valid image, but not an allowed format
+        gif_fp = BytesIO()
+        Image.new("RGB", (100, 100)).save(gif_fp, format="GIF")
         for name, file_name, file_content, content_type in [
             ("not an image", "proof.webp", b"not an image", "image/webp"),
+            (
+                "HTML",
+                "proof.html",
+                b"<html><script>alert(document.domain)</script></html>",
+                "text/html",
+            ),
+            (
+                "SVG",
+                "proof.svg",
+                b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+                "image/svg+xml",
+            ),
+            ("PDF", "proof.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"),
+            ("GIF", "proof.gif", gif_fp.getvalue(), "image/gif"),
             (
                 "truncated image",
                 "proof.webp",
@@ -551,6 +574,10 @@ class ProofUploadApiTest(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("file", response.data)
         self.assertEqual(Proof.objects.count(), 0)
+        # nothing stored
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
         # valid image: OK
         response = self.client.post(
             self.url,
@@ -565,6 +592,47 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertIsNotNone(response.data["image_thumb_path"])
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_type_detected_from_content(self):
+        # the content type sent by the client is ignored
+        def png_content(color: str) -> bytes:
+            fp = BytesIO()
+            Image.new("RGB", (100, 100), color=color).save(fp, format="PNG")
+            return fp.getvalue()
+
+        mpo_fp = BytesIO()
+        Image.new("RGB", (100, 100), color="blue").save(
+            mpo_fp,
+            format="MPO",
+            save_all=True,
+            append_images=[Image.new("RGB", (100, 100), color="green")],
+        )
+        for file_name, file_content, content_type, extension, mimetype in [
+            ("proof.html", png_content("red"), "text/html", ".png", "image/png"),
+            (
+                "proof",
+                png_content("yellow"),
+                "application/octet-stream",
+                ".png",
+                "image/png",
+            ),
+            ("proof.jpg", mpo_fp.getvalue(), "image/jpeg", ".jpg", "image/jpeg"),
+        ]:
+            with self.subTest(file_name=file_name, content_type=content_type):
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile(
+                            file_name, file_content, content_type=content_type
+                        ),
+                    },
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.data["file_path"].endswith(extension))
+                self.assertEqual(response.data["mimetype"], mimetype)
+                self.assertTrue(response.data["image_thumb_path"].endswith(extension))
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [
@@ -1261,6 +1329,25 @@ class ProofDraftUploadApiTest(TestCase):
         self.assertEqual(response.data["draft"], True)
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
         self.assertEqual(response.data["type"], proof_constants.TYPE_RECEIPT)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_draft_upload_not_an_image(self):
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": SimpleUploadedFile(
+                    "proof.html", b"<html></html>", content_type="text/html"
+                ),
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        self.assertEqual(Proof.all_objects.count(), 0)
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_draft_upload_not_ready_for_llm_processing_not_allowed(self):
