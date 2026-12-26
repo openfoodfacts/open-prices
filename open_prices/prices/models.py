@@ -148,8 +148,9 @@ class PriceQuerySet(models.QuerySet):
                 type=price_constants.TYPE_PRODUCT,
                 product__brands_tags__overlap=challenge.brands,
             )
-        if challenge.locations.exists():
-            queryset = queryset.filter(location_id__in=challenge.location_id_list())
+        location_id_list = challenge.location_id_list()
+        if location_id_list:
+            queryset = queryset.filter(location_id__in=location_id_list)
         return queryset
 
 
@@ -413,23 +414,34 @@ class Price(models.Model):
         return False
 
     def update_tags(self):
-        changes = False
         # challenge tags (only if ongoing)
-        challenge_qs = Challenge.objects.is_ongoing()
-        if challenge_qs.exists():
-            for challenge in challenge_qs:
-                if self.in_challenge(challenge):
-                    # update the price
-                    success = self.set_tag(challenge.tag, save=False)
-                    if success:
-                        changes = True
-                    # update the price's proof
-                    if self.proof:
-                        self.proof.set_tag(challenge.tag, save=True)  # important
-        # save
-        if changes:
-            self._change_reason = "Price.update_tags() method"
-            self.save(update_fields=["tags"])
+        challenge_tag_list = [
+            challenge.tag
+            for challenge in Challenge.objects.is_ongoing().prefetch_related(
+                "locations"
+            )
+            if self.in_challenge(challenge)
+        ]
+        if not challenge_tag_list:
+            return
+        # update the price's proof first (single update)
+        # (if interrupted before the price save, the daily task tags the price)
+        # (re-read & locked: self.proof is the copy queued with the task, might
+        # be stale. No Proof.save(): its post_save re-saves all the proof prices)
+        if self.proof_id:
+            history.add_tags_with_history(
+                Proof.objects.filter(id=self.proof_id),
+                challenge_tag_list,
+                change_reason="Price.update_tags() method",
+            )
+        # update the price
+        # (re-read & locked: self is the copy queued with the task, might be stale)
+        history.add_tags_with_history(
+            Price.objects.filter(id=self.id),
+            challenge_tag_list,
+            change_reason="Price.update_tags() method",
+        )
+        self.refresh_from_db(fields=["tags"])
 
     def has_location(self, location_id_list: list) -> bool:
         if self.location_id and self.location_id in location_id_list:
@@ -438,52 +450,9 @@ class Price(models.Model):
 
     def in_challenge(self, challenge: Challenge) -> bool:
         """
-        Mirror of the in_challenge queryset
+        Use the in_challenge queryset (single source of truth for the rules)
         """
-        dates_match = (
-            self.created >= challenge.start_date_with_time
-            and self.created <= challenge.end_date_with_time
-        )
-        categories_match = (
-            not challenge.categories
-            or (
-                self.type == price_constants.TYPE_CATEGORY
-                and self.category_tag in challenge.categories_full
-            )
-            or (
-                self.type == price_constants.TYPE_PRODUCT
-                and self.product
-                and bool(self.product.categories_tags)
-                and bool(set(self.product.categories_tags) & set(challenge.categories))
-            )
-        )
-        labels_match = (
-            not challenge.labels
-            or (
-                self.type == price_constants.TYPE_CATEGORY
-                and bool(set(self.labels_tags or []) & set(challenge.labels_full))
-            )
-            or (
-                self.type == price_constants.TYPE_PRODUCT
-                and self.product
-                and bool(set(self.product.labels_tags or []) & set(challenge.labels))
-            )
-        )
-        brands_match = not challenge.brands or (
-            self.type == price_constants.TYPE_PRODUCT
-            and self.product
-            and bool(set(self.product.brands_tags or []) & set(challenge.brands))
-        )
-        locations_match = not challenge.locations.exists() or (
-            self.location_id and self.location_id in challenge.location_id_list()
-        )
-        return (
-            dates_match
-            and categories_match
-            and labels_match
-            and brands_match
-            and locations_match
-        )
+        return Price.objects.filter(id=self.id).in_challenge(challenge).exists()
 
     def set_is_duplicate_of(self):
         """Look for duplicate prices and set the duplicate_of field

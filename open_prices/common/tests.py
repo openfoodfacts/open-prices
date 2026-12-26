@@ -13,6 +13,7 @@ from freezegun import freeze_time
 from openfoodfacts import Flavor
 from rest_framework.test import APIRequestFactory
 
+from open_prices.common import history
 from open_prices.common import openfoodfacts as common_openfoodfacts
 from open_prices.common.authentication import (
     get_token_from_cookie,
@@ -30,6 +31,9 @@ from open_prices.common.utils import (
 )
 from open_prices.products.factories import ProductFactory
 from open_prices.products.models import Product
+from open_prices.proofs import constants as proof_constants
+from open_prices.proofs.factories import ProofFactory
+from open_prices.proofs.models import Proof
 from open_prices.users.factories import SessionFactory
 
 PRICE_8001505005707 = {
@@ -1063,3 +1067,58 @@ class CacheTest(TestCase):
         with connection.cursor() as cursor:
             cursor.execute("SELECT cache_key FROM cache")
             self.assertEqual(cursor.fetchall(), [(":1:test_key",)])
+
+
+class AddTagsWithHistoryTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.proof_1 = ProofFactory(type=proof_constants.TYPE_RECEIPT, tags=[])
+        cls.proof_2 = ProofFactory(type=proof_constants.TYPE_RECEIPT, tags=["tag-1"])
+        cls.proof_3 = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT, tags=["tag-1", "tag-2"]
+        )
+
+    def test_add_tags_with_history(self):
+        history.add_tags_with_history(
+            Proof.objects.all(), ["tag-1", "tag-2"], change_reason="test"
+        )
+        for proof in [self.proof_1, self.proof_2, self.proof_3]:
+            proof.refresh_from_db()
+            self.assertEqual(proof.tags, ["tag-1", "tag-2"])  # no duplicate
+        # a history entry per changed proof
+        history_qs = Proof.history.filter(history_change_reason="test")
+        self.assertEqual(history_qs.count(), 2)
+        # run again: no change, no new history entry
+        history.add_tags_with_history(
+            Proof.objects.all(), ["tag-1", "tag-2"], change_reason="test"
+        )
+        self.assertEqual(history_qs.count(), 2)
+
+    def test_add_tags_with_history_changes_after_id_list(self):
+        get_id_list_without_tags = history.get_id_list_without_tags
+
+        def get_id_list_then_change_proofs(queryset, tag_list):
+            id_list = get_id_list_without_tags(queryset, tag_list)
+            # proof_1: tagged in the meantime (e.g. by another task)
+            Proof.objects.filter(id=self.proof_1.id).update(tags=tag_list)
+            # proof_2: not in the queryset anymore
+            Proof.objects.filter(id=self.proof_2.id).update(
+                type=proof_constants.TYPE_PRICE_TAG
+            )
+            return id_list
+
+        with patch(
+            "open_prices.common.history.get_id_list_without_tags",
+            side_effect=get_id_list_then_change_proofs,
+        ):
+            history.add_tags_with_history(
+                Proof.objects.filter(type=proof_constants.TYPE_RECEIPT),
+                ["tag-1", "tag-2"],
+                change_reason="test",
+            )
+        self.proof_1.refresh_from_db()
+        self.proof_2.refresh_from_db()
+        # the tags are not added twice, the proof not in the queryset is not tagged
+        self.assertEqual(self.proof_1.tags, ["tag-1", "tag-2"])
+        self.assertEqual(self.proof_2.tags, ["tag-1"])
+        self.assertFalse(Proof.history.filter(history_change_reason="test").exists())

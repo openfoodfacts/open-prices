@@ -9,8 +9,8 @@ from django.utils import timezone
 
 from open_prices.challenges import constants as challenge_constants
 from open_prices.challenges import validators as challenge_validators
+from open_prices.common import history, utils
 from open_prices.common import openfoodfacts as common_openfoodfacts
-from open_prices.common import utils
 from open_prices.locations.models import Location
 
 
@@ -79,6 +79,8 @@ class ChallengeQuerySet(models.QuerySet):
 
 
 class Challenge(models.Model):
+    FULL_TAG_FIELDS = ["categories_full", "labels_full"]
+
     title = models.CharField(max_length=200, blank=True, null=True)
     icon = models.CharField(max_length=20, blank=True, null=True)
     subtitle = models.CharField(max_length=200, blank=True, null=True)
@@ -234,7 +236,8 @@ class Challenge(models.Model):
         self.save(update_fields=["labels_full"])
 
     def location_id_list(self):
-        return list(self.locations.values_list("id", flat=True))
+        # .all() to use the prefetched locations if available (avoids a query)
+        return [location.id for location in self.locations.all()]
 
     def reset_price_tags(self):
         from open_prices.prices.models import Price
@@ -254,16 +257,20 @@ class Challenge(models.Model):
         from open_prices.prices.models import Price
 
         # TODO: manage cases where prices/proofs are removed from the challenge
-        Price.objects.in_challenge(self).exclude(tags__contains=[self.tag]).update(
-            tags=Func(F("tags"), Value(self.tag), function="array_append")
+        history.add_tags_with_history(
+            Price.objects.in_challenge(self),
+            [self.tag],
+            change_reason="Challenge.set_price_tags() method",
         )
 
     def set_proof_tags(self):
         from open_prices.proofs.models import Proof
 
         # TODO: manage cases where prices/proofs are removed from the challenge
-        Proof.objects.in_challenge(self).exclude(tags__contains=[self.tag]).update(
-            tags=Func(F("tags"), Value(self.tag), function="array_append")
+        history.add_tags_with_history(
+            Proof.objects.in_challenge(self),
+            [self.tag],
+            change_reason="Challenge.set_proof_tags() method",
         )
 
     def calculate_stats(self):

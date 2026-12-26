@@ -3,7 +3,6 @@ import logging
 import os
 import random
 import string
-from mimetypes import guess_extension
 from pathlib import Path
 from typing import Literal
 
@@ -22,28 +21,33 @@ from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
 logger = logging.getLogger(__name__)
 
 
-def get_file_extension_and_mimetype(
+def get_image_extension_and_mimetype(
     file: InMemoryUploadedFile | TemporaryUploadedFile,
 ) -> tuple[str, str]:
-    """Get the extension and mimetype of the file.
+    """Get the extension and mimetype of the image, from its content.
 
-    Defaults to '.bin', 'application/octet-stream'.
-    Also manage webp case: https://stackoverflow.com/a/67938698/4293684
+    The content type sent by the client is ignored: the file must be an
+    image in one of the allowed formats (decoded entirely, to also detect
+    images truncated in their body).
+
+    :raises ValueError: if the file is not a valid image of an allowed format
     """
-
-    # Most generic according to https://stackoverflow.com/a/12560996
-    DEFAULT = ".bin", "application/octet-stream"
-
-    mimetype = file.content_type
-    if mimetype is None:
-        return DEFAULT
-    extension = guess_extension(mimetype)
-    if extension is None:
-        if mimetype == "image/webp":
-            return ".webp", mimetype
-        else:
-            return DEFAULT
-    return extension, mimetype
+    try:
+        with Image.open(file, formats=proof_constants.IMAGE_FORMAT_LIST) as img:
+            # open() only reads the header: load() decodes the image
+            img.load()
+            image_format = img.format
+    # SyntaxError: raised by some decoders on malformed files (ex: broken PNG)
+    except (OSError, SyntaxError, Image.DecompressionBombError) as e:
+        raise ValueError("Not a valid image") from e
+    finally:
+        file.seek(0)
+    extension_and_mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE.get(
+        image_format or ""
+    )
+    if extension_and_mimetype is None:
+        raise ValueError(f"Image format not allowed: {image_format}")
+    return extension_and_mimetype
 
 
 def generate_full_path(current_dir: Path, file_stem: str, extension: str) -> Path:
@@ -126,15 +130,16 @@ def store_file(
 ) -> tuple[str, str, str | None]:
     """
     Create a file in the images directory with a random name and the
-    correct extension.
+    correct extension (detected from the image content).
 
     :param file: the file to save
     :return: the file path, the mimetype and the thumbnail path
+    :raises ValueError: if the file is not a valid image of an allowed format
     """
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    extension, mimetype = get_file_extension_and_mimetype(file)
+    extension, mimetype = get_image_extension_and_mimetype(file)
     # We store the images in directories containing up to 1000 images
     # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
     # This is used to prevent the base image directory from containing too many files  # noqa

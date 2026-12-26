@@ -8,6 +8,18 @@ TYPE_SHOP_IMPORT = "SHOP_IMPORT"
 TYPE_LIST = [TYPE_PRICE_TAG, TYPE_RECEIPT, TYPE_GDPR_REQUEST, TYPE_SHOP_IMPORT]
 TYPE_CHOICES = [(key, key) for key in TYPE_LIST]
 
+# Upload: allowed image formats (detected by Pillow from the file content,
+# the content type sent by the client is ignored)
+IMAGE_FORMAT_LIST = ["JPEG", "PNG", "WEBP"]
+# Pillow format -> (extension, mimetype)
+# MPO: multi-picture JPEG, taken by many phones (opened by the JPEG plugin)
+IMAGE_FORMAT_EXTENSION_MIMETYPE = {
+    "JPEG": (".jpg", "image/jpeg"),
+    "MPO": (".jpg", "image/jpeg"),
+    "PNG": (".png", "image/png"),
+    "WEBP": (".webp", "image/webp"),
+}
+
 # SINGLE_SHOP: same location, date & currency
 TYPE_GROUP_SINGLE_SHOP = "SINGLE_SHOP"
 TYPE_GROUP_SINGLE_SHOP_LIST = [TYPE_PRICE_TAG, TYPE_RECEIPT, TYPE_SHOP_IMPORT]

@@ -14,4 +14,10 @@ class ChallengeSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Challenge
+        exclude = Challenge.FULL_TAG_FIELDS  # can be big (thousands of tags)
+
+
+class ChallengeFullSerializer(ChallengeSerializer):
+    class Meta:
+        model = Challenge
         fields = "__all__"

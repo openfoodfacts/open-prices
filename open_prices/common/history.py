@@ -1,6 +1,8 @@
 from itertools import pairwise
 
+from django.db import models, transaction
 from rest_framework import serializers
+from simple_history.utils import bulk_update_with_history
 
 HISTORY_FIELDS = [
     "history_id",
@@ -80,3 +82,50 @@ class HistorySerializer(serializers.Serializer):
     history_type = serializers.ChoiceField(choices=HISTORY_TYPE_CHOICES)
     history_user_id = serializers.CharField()
     changes = serializers.ListField()
+
+
+def get_id_list_without_tags(queryset: models.QuerySet, tag_list: list[str]) -> list:
+    """Ids of the queryset objects that miss at least one of the tags"""
+    return list(queryset.exclude(tags__contains=tag_list).values_list("id", flat=True))
+
+
+def add_tags_with_history(
+    queryset: models.QuerySet,
+    tag_list: list[str],
+    change_reason: str,
+    batch_size: int = 500,
+):
+    """
+    Add the tags to the queryset objects that miss them, with a history entry
+    (bulk update: no save() (validation) & no post_save signal)
+    - the model needs a `tags` ArrayField & a simple_history `history`
+    - in batches: each batch is re-read through the queryset (the objects
+    might not match anymore, or might have the tags already) & locked
+    - the full objects are loaded (the history entry copies all their fields)
+    """
+    model = queryset.model
+    id_list = get_id_list_without_tags(queryset, tag_list)
+    for i in range(0, len(id_list), batch_size):
+        with transaction.atomic():
+            # the queryset might have a DISTINCT (not allowed with FOR UPDATE)
+            obj_list = list(
+                model.objects.select_for_update().filter(
+                    id__in=queryset.exclude(tags__contains=tag_list)
+                    .filter(id__in=id_list[i : i + batch_size])
+                    .values("id")
+                )
+            )
+            # check again on the locked objects: the subquery might have run
+            # before another transaction (holding the lock) added the tags
+            obj_list_changed = []
+            for obj in obj_list:
+                new_tag_list = [tag for tag in tag_list if tag not in obj.tags]
+                if new_tag_list:
+                    obj.tags.extend(new_tag_list)
+                    obj_list_changed.append(obj)
+            bulk_update_with_history(
+                obj_list_changed,
+                model,
+                ["tags"],
+                default_change_reason=change_reason,
+            )

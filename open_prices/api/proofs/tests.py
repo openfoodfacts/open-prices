@@ -1,6 +1,8 @@
 import os
 import shutil
+import struct
 import tempfile
+import zlib
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -430,8 +432,10 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         # without currency: OK
+        # (each upload reads the file: new image, different color to avoid duplicates)
         data = self.data.copy()
         del data["currency"]
+        data["file"] = create_fake_image(color="red")
         response = self.client.post(
             self.url,
             data,
@@ -442,6 +446,7 @@ class ProofUploadApiTest(TestCase):
         # without date: OK
         data = self.data.copy()
         del data["date"]
+        data["file"] = create_fake_image(color="blue")
         response = self.client.post(
             self.url,
             data,
@@ -453,6 +458,7 @@ class ProofUploadApiTest(TestCase):
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
+        data["file"] = create_fake_image(color="green")
         response = self.client.post(
             self.url,
             data,
@@ -464,8 +470,8 @@ class ProofUploadApiTest(TestCase):
     def test_proof_create_anonymous(self):
         response = self.client.post(self.url, self.data)
         self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.data["file_path"] is not None)
-        self.assertTrue(response.data["image_thumb_path"] is None)  # .bin
+        self.assertTrue(response.data["file_path"].endswith(".webp"))
+        self.assertTrue(response.data["image_thumb_path"] is not None)
         self.assertEqual(response.data["currency"], "EUR")
         self.assertEqual(response.data["price_count"], 0)  # ignored
         self.assertEqual(response.data["owner"], settings.ANONYMOUS_USER_ID)
@@ -478,8 +484,8 @@ class ProofUploadApiTest(TestCase):
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.data["file_path"] is not None)
-        self.assertTrue(response.data["image_thumb_path"] is None)  # .bin
+        self.assertTrue(response.data["file_path"].endswith(".webp"))
+        self.assertTrue(response.data["image_thumb_path"] is not None)
         self.assertEqual(response.data["currency"], "EUR")
         self.assertEqual(response.data["price_count"], 0)  # ignored
         self.assertEqual(response.data["owner"], self.user_session.user.user_id)
@@ -500,16 +506,19 @@ class ProofUploadApiTest(TestCase):
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
+        data["file"] = create_fake_image(color="blue")  # new image
         response = self.client.post(
             self.url,
             {**data, "location_id": location_osm.id},
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 400)
+        self.assertIn("location", response.data)  # the location rule, not the file
         # with just location_id (ONLINE): OK
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
+        data["file"] = create_fake_image(color="red")  # new image
         response = self.client.post(
             self.url,
             {**data, "location_id": location_online.id},
@@ -518,13 +527,55 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["location"]["id"], location_online.id)
 
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_with_invalid_image(self):
         # JPEG truncated in its body (valid header): only detected when decoding
         jpeg_fp = BytesIO()
         Image.effect_noise((200, 200), 50).convert("RGB").save(jpeg_fp, format="JPEG")
         jpeg_content = jpeg_fp.getvalue()
+        # valid image, but not an allowed format
+        gif_fp = BytesIO()
+        Image.new("RGB", (100, 100)).save(gif_fp, format="GIF")
+
+        # PNG with a broken chunk: Pillow raises a SyntaxError when decoding
+        def png_chunk(chunk_type: bytes, chunk_data: bytes) -> bytes:
+            return (
+                struct.pack(">I", len(chunk_data))
+                + chunk_type
+                + chunk_data
+                + struct.pack(">I", zlib.crc32(chunk_type + chunk_data))
+            )
+
+        png_pixels = zlib.compress(b"\x00" + b"\x00\x00\x00" * 4)
+        malformed_png_content = (
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 1, 8, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", png_pixels[:5])
+            + png_chunk(b"!!!!", png_pixels[5:])
+            + png_chunk(b"IEND", b"")
+        )
         for name, file_name, file_content, content_type in [
             ("not an image", "proof.webp", b"not an image", "image/webp"),
+            (
+                "HTML",
+                "proof.html",
+                b"<html><script>alert(document.domain)</script></html>",
+                "text/html",
+            ),
+            (
+                "SVG",
+                "proof.svg",
+                b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+                "image/svg+xml",
+            ),
+            ("PDF", "proof.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"),
+            ("GIF", "proof.gif", gif_fp.getvalue(), "image/gif"),
+            (
+                "malformed PNG",
+                "proof",
+                malformed_png_content,
+                "application/octet-stream",
+            ),
             (
                 "truncated image",
                 "proof.webp",
@@ -551,6 +602,10 @@ class ProofUploadApiTest(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("file", response.data)
         self.assertEqual(Proof.objects.count(), 0)
+        # nothing stored
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
         # valid image: OK
         response = self.client.post(
             self.url,
@@ -565,6 +620,47 @@ class ProofUploadApiTest(TestCase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertIsNotNone(response.data["image_thumb_path"])
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_type_detected_from_content(self):
+        # the content type sent by the client is ignored
+        def png_content(color: str) -> bytes:
+            fp = BytesIO()
+            Image.new("RGB", (100, 100), color=color).save(fp, format="PNG")
+            return fp.getvalue()
+
+        mpo_fp = BytesIO()
+        Image.new("RGB", (100, 100), color="blue").save(
+            mpo_fp,
+            format="MPO",
+            save_all=True,
+            append_images=[Image.new("RGB", (100, 100), color="green")],
+        )
+        for file_name, file_content, content_type, extension, mimetype in [
+            ("proof.html", png_content("red"), "text/html", ".png", "image/png"),
+            (
+                "proof",
+                png_content("yellow"),
+                "application/octet-stream",
+                ".png",
+                "image/png",
+            ),
+            ("proof.jpg", mpo_fp.getvalue(), "image/jpeg", ".jpg", "image/jpeg"),
+        ]:
+            with self.subTest(file_name=file_name, content_type=content_type):
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile(
+                            file_name, file_content, content_type=content_type
+                        ),
+                    },
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.data["file_path"].endswith(extension))
+                self.assertEqual(response.data["mimetype"], mimetype)
+                self.assertTrue(response.data["image_thumb_path"].endswith(extension))
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [
@@ -589,6 +685,7 @@ class ProofUploadApiTest(TestCase):
                 self.assertEqual(response.data["source"], result)
                 self.assertEqual(Proof.objects.last().source, result)
 
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_duplicate(self):
         data_1 = self.data.copy()
         # We need to create again the image so that it's a different file
@@ -627,6 +724,15 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["id"], proof_id)
         self.assertEqual(response.data.get("detail"), "duplicate")
+        # the duplicate image & its thumbnail are removed: only the first ones remain
+        self.assertEqual(
+            sorted(
+                str(path.relative_to(settings.IMAGES_DIR))
+                for path in settings.IMAGES_DIR.rglob("*")
+                if path.is_file()
+            ),
+            sorted([response.data["file_path"], response.data["image_thumb_path"]]),
+        )
 
         # Different date => create a new proof
         response = self.client.post(
@@ -1263,6 +1369,25 @@ class ProofDraftUploadApiTest(TestCase):
         self.assertEqual(response.data["type"], proof_constants.TYPE_RECEIPT)
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_draft_upload_not_an_image(self):
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": SimpleUploadedFile(
+                    "proof.html", b"<html></html>", content_type="text/html"
+                ),
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
+        self.assertEqual(Proof.all_objects.count(), 0)
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_draft_upload_not_ready_for_llm_processing_not_allowed(self):
         # the draft proofs are processed by the LLM models (AI-assisted pages)
         file = create_fake_image(color="green")
@@ -1580,6 +1705,12 @@ class PriceTagListApiTest(TestCase):
             tags=["invalid"],
             status=proof_constants.PriceTagStatus.deleted,
         )
+        cls.proof_draft = ProofFactory(
+            type=proof_constants.TYPE_PRICE_TAG,
+            owner=cls.user_session.user.user_id,
+            draft=True,
+        )
+        cls.price_tag_draft = PriceTagFactory(proof=cls.proof_draft)
 
     def test_price_tag_list(self):
         # Check that we can access price tags anonymously
@@ -1597,6 +1728,22 @@ class PriceTagListApiTest(TestCase):
         self.assertEqual(response.data["items"][0]["price_id"], self.price.id)
         self.assertEqual(response.data["items"][1]["id"], self.price_tag_2.id)
         self.assertIsNone(response.data["items"][1]["price_id"])
+
+    def test_price_tag_list_excludes_draft_proofs(self):
+        for url in [
+            self.url,
+            self.url + f"?proof__owner={self.user_session.user.user_id}",
+        ]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn(
+                    self.price_tag_draft.id,
+                    [item["id"] for item in response.data["items"]],
+                )
+        # proof_id: draft proofs are not valid choices
+        response = self.client.get(self.url + f"?proof_id={self.proof_draft.id}")
+        self.assertEqual(response.status_code, 400)
 
     def test_price_tag_list_default_order_by_created(self):
         response = self.client.get(self.url)
@@ -1708,6 +1855,28 @@ class ReceiptItemListApiTest(TestCase):
         cls.receipt_item_3 = ReceiptItemFactory(
             proof=ProofFactory(type=proof_constants.TYPE_RECEIPT)
         )
+        cls.proof_draft = ProofFactory(
+            type=proof_constants.TYPE_RECEIPT,
+            owner=cls.user_session.user.user_id,
+            draft=True,
+        )
+        cls.receipt_item_draft = ReceiptItemFactory(proof=cls.proof_draft)
+
+    def test_receipt_item_list_excludes_draft_proofs(self):
+        for url in [
+            self.url,
+            self.url + f"?proof__owner={self.user_session.user.user_id}",
+        ]:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn(
+                    self.receipt_item_draft.id,
+                    [item["id"] for item in response.data["items"]],
+                )
+        # proof_id: draft proofs are not valid choices
+        response = self.client.get(self.url + f"?proof_id={self.proof_draft.id}")
+        self.assertEqual(response.status_code, 400)
 
     def test_receipt_item_list_filter_by_proof(self):
         # proof_id
@@ -1759,6 +1928,29 @@ class ReceiptItemCreateUpdateApiTest(TestCase):
         cls.receipt_item = ReceiptItemFactory(proof=cls.proof)
         cls.url_list = reverse("api:receipt-items-list")
         cls.url_detail = reverse("api:receipt-items-detail", args=[cls.receipt_item.id])
+        cls.proof_draft = ProofFactory(type=proof_constants.TYPE_RECEIPT, draft=True)
+        cls.receipt_item_draft = ReceiptItemFactory(proof=cls.proof_draft)
+        cls.url_detail_draft = reverse(
+            "api:receipt-items-detail", args=[cls.receipt_item_draft.id]
+        )
+
+    def test_receipt_item_draft_proof_not_found(self):
+        response = self.client.get(self.url_detail_draft)
+        self.assertEqual(response.status_code, 404)
+        response = self.client.patch(
+            self.url_detail_draft,
+            data={"order": 99},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+        response = self.client.delete(
+            self.url_detail_draft,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.receipt_item_draft.refresh_from_db()  # not deleted
+        self.assertNotEqual(self.receipt_item_draft.order, 99)
 
     def test_receipt_item_create_with_price(self):
         response = self.client.post(
@@ -1828,6 +2020,13 @@ class PriceTagDetailApiTest(TestCase):
         self.assertNotIn("price", response.data)  # not returned in "detail"
         self.assertEqual(response.data["price_id"], self.price.id)
         self.assertIn("image_path", response.data)  # but will return a 404
+
+    def test_price_tag_detail_draft_proof_not_found(self):
+        proof_draft = ProofFactory(type=proof_constants.TYPE_PRICE_TAG, draft=True)
+        price_tag_draft = PriceTagFactory(proof=proof_draft)
+        url = reverse("api:price-tags-detail", args=[price_tag_draft.id])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 404)
 
 
 class PriceTagCreateApiTest(TestCase):
@@ -1939,6 +2138,20 @@ class PriceTagUpdateApiTest(TestCase):
         self.assertEqual(
             response.data, {"detail": "Authentication credentials were not provided."}
         )
+
+    def test_price_tag_update_draft_proof_not_found(self):
+        proof_draft = ProofFactory(type=proof_constants.TYPE_PRICE_TAG, draft=True)
+        price_tag_draft = PriceTagFactory(proof=proof_draft)
+        url = reverse("api:price-tags-detail", args=[price_tag_draft.id])
+        response = self.client.patch(
+            url,
+            data={"bounding_box": self.new_bounding_box},
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+        price_tag_draft.refresh_from_db()
+        self.assertNotEqual(price_tag_draft.bounding_box, self.new_bounding_box)
 
     def test_price_tag_create_update_read_only_fields(self):
         self.assertNotEqual(self.price_tag.bounding_box, self.new_bounding_box)
@@ -2232,6 +2445,18 @@ class PriceTagDeleteApiTest(TestCase):
         self.assertEqual(
             response.data, {"detail": "Cannot delete price tag with associated prices."}
         )
+
+    def test_price_tag_delete_draft_proof_not_found(self):
+        proof_draft = ProofFactory(type=proof_constants.TYPE_PRICE_TAG, draft=True)
+        price_tag_draft = PriceTagFactory(proof=proof_draft)
+        url = reverse("api:price-tags-detail", args=[price_tag_draft.id])
+        response = self.client.delete(
+            url,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 404)
+        price_tag_draft.refresh_from_db()
+        self.assertIsNone(price_tag_draft.status)
 
     def test_price_tag_delete(self):
         response = self.client.delete(

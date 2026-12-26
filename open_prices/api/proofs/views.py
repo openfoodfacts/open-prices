@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import PIL.Image
 from django.conf import settings
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
@@ -75,25 +74,19 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             {"file": ["This field is required."]},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    if file.content_type and file.content_type.startswith("image"):
-        try:
-            # open() only reads the header: load() decodes the image
-            # (to also detect images truncated in their body)
-            with PIL.Image.open(file) as img:
-                img.load()
-        except (OSError, PIL.Image.DecompressionBombError):
-            return Response(
-                {
-                    "file": [
-                        "Upload a valid image. The file is not an image or is corrupted."
-                    ]
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        finally:
-            file.seek(0)
     # NOTE: image will be stored even if the proof serializer fails...
-    file_path, mimetype, image_thumb_path = store_file(file)
+    try:
+        # the file type is detected from its content (must be an allowed image)
+        file_path, mimetype, image_thumb_path = store_file(file)
+    except ValueError:
+        return Response(
+            {
+                "file": [
+                    "Upload a valid image. The file is not an image or is corrupted."
+                ]
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     image_md5_hash = compute_file_md5(file)
     proof_create_data = {
         "file_path": file_path,
@@ -159,8 +152,10 @@ def base_upload(request: Request, draft: bool = False) -> Response:
         date=serializer.validated_data.get("date"),
     ).first()
     if duplicate_proof:
-        # We remove the uploaded file as it's a duplicate
+        # We remove the uploaded file (& its thumbnail) as it's a duplicate
         (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
+        if image_thumb_path:
+            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
         response_status_code = status.HTTP_200_OK
         # see note in common/openfoodfacts.py
         if common_openfoodfacts.is_smoothie_app_version_leq_4_20(source):
@@ -420,7 +415,7 @@ class PriceTagViewSet(
     queryset = (
         PriceTag.objects.select_related("proof", "proof__location")
         .prefetch_related("predictions")
-        .all()
+        .filter(proof__draft=False)  # draft proofs are private to their owner
     )
     serializer_class = PriceTagFullSerializer
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
@@ -554,7 +549,9 @@ class ReceiptItemViewSet(
     mixins.DestroyModelMixin,
     viewsets.GenericViewSet,
 ):
-    queryset = ReceiptItem.objects.all()
+    queryset = ReceiptItem.objects.filter(
+        proof__draft=False  # draft proofs are private to their owner
+    )
     serializer_class = ReceiptItemFullSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
     http_method_names = ["get", "post", "patch", "delete"]
@@ -573,11 +570,7 @@ class ReceiptItemViewSet(
             # We need to prefetch the price object if it exists to validate the
             # price_id field, and the proof object to validate the proof_id
             # field
-            return (
-                ReceiptItem.objects.select_related("proof")
-                .select_related("price")
-                .all()
-            )
+            return self.queryset.select_related("proof").select_related("price")
         return super().get_queryset()
 
     def create(self, request: Request, *args, **kwargs):

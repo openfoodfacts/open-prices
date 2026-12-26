@@ -274,6 +274,7 @@ SPECTACULAR_SETTINGS = {
         "LocationTypeEnum": "open_prices.locations.constants.TYPE_CHOICES",
         "LocationOsmTypeEnum": "open_prices.locations.constants.OSM_TYPE_CHOICES",
         "FlagStatusEnum": "open_prices.moderation.models.FlagStatus.choices",
+        "ChallengeStatusEnum": "open_prices.challenges.constants.CHALLENGE_STATUS_CHOICES",
     },
 }
 
