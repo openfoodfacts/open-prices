@@ -37,7 +37,8 @@ def get_image_extension_and_mimetype(
             # open() only reads the header: load() decodes the image
             img.load()
             image_format = img.format
-    except (OSError, Image.DecompressionBombError) as e:
+    # SyntaxError: raised by some decoders on malformed files (ex: broken PNG)
+    except (OSError, SyntaxError, Image.DecompressionBombError) as e:
         raise ValueError("Not a valid image") from e
     finally:
         file.seek(0)

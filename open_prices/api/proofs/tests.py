@@ -1,6 +1,8 @@
 import os
 import shutil
+import struct
 import tempfile
+import zlib
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -504,12 +506,14 @@ class ProofUploadApiTest(TestCase):
         data = self.data.copy()
         del data["location_osm_id"]
         del data["location_osm_type"]
+        data["file"] = create_fake_image(color="blue")  # new image
         response = self.client.post(
             self.url,
             {**data, "location_id": location_osm.id},
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 400)
+        self.assertIn("location", response.data)  # the location rule, not the file
         # with just location_id (ONLINE): OK
         data = self.data.copy()
         del data["location_osm_id"]
@@ -532,6 +536,24 @@ class ProofUploadApiTest(TestCase):
         # valid image, but not an allowed format
         gif_fp = BytesIO()
         Image.new("RGB", (100, 100)).save(gif_fp, format="GIF")
+
+        # PNG with a broken chunk: Pillow raises a SyntaxError when decoding
+        def png_chunk(chunk_type: bytes, chunk_data: bytes) -> bytes:
+            return (
+                struct.pack(">I", len(chunk_data))
+                + chunk_type
+                + chunk_data
+                + struct.pack(">I", zlib.crc32(chunk_type + chunk_data))
+            )
+
+        png_pixels = zlib.compress(b"\x00" + b"\x00\x00\x00" * 4)
+        malformed_png_content = (
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 1, 8, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", png_pixels[:5])
+            + png_chunk(b"!!!!", png_pixels[5:])
+            + png_chunk(b"IEND", b"")
+        )
         for name, file_name, file_content, content_type in [
             ("not an image", "proof.webp", b"not an image", "image/webp"),
             (
@@ -548,6 +570,12 @@ class ProofUploadApiTest(TestCase):
             ),
             ("PDF", "proof.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"),
             ("GIF", "proof.gif", gif_fp.getvalue(), "image/gif"),
+            (
+                "malformed PNG",
+                "proof",
+                malformed_png_content,
+                "application/octet-stream",
+            ),
             (
                 "truncated image",
                 "proof.webp",
