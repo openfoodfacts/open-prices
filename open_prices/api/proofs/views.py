@@ -420,7 +420,7 @@ class PriceTagViewSet(
     queryset = (
         PriceTag.objects.select_related("proof", "proof__location")
         .prefetch_related("predictions")
-        .all()
+        .filter(proof__draft=False)  # draft proofs are private to their owner
     )
     serializer_class = PriceTagFullSerializer
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
