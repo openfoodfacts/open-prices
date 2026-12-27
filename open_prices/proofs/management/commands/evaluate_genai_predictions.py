@@ -13,10 +13,13 @@ from open_prices.proofs.ml.evaluation import (
 logger = logging.getLogger(__name__)
 
 
-def _parse_int_list(raw_value: str | None) -> list[int] | None:
-    if not raw_value:
+def _parse_int_list(raw_value: str | None, option_name: str) -> list[int] | None:
+    if raw_value is None:
         return None
-    return [int(item.strip()) for item in raw_value.split(",") if item.strip()]
+    values = [int(item.strip()) for item in raw_value.split(",") if item.strip()]
+    if not values:
+        raise CommandError(f"{option_name} must contain at least one ID.")
+    return values
 
 
 class Command(BaseCommand):
@@ -79,11 +82,14 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options) -> None:  # type: ignore
         types_str = options["types"]
-        types = (
-            list(dict.fromkeys(t.strip() for t in types_str.split(",") if t.strip()))
-            if types_str
-            else list(ALL_EVAL_TYPES)
-        )
+        if types_str is not None:
+            types = list(
+                dict.fromkeys(t.strip() for t in types_str.split(",") if t.strip())
+            )
+            if not types:
+                raise CommandError("--types must contain at least one type.")
+        else:
+            types = list(ALL_EVAL_TYPES)
         if not all(t in ALL_EVAL_TYPES for t in types):
             raise CommandError(
                 f"Invalid type(s) provided: '{types}', allowed: {list(ALL_EVAL_TYPES)}"
@@ -93,9 +99,12 @@ class Command(BaseCommand):
         if min_accuracy is not None and not (0.0 <= min_accuracy <= 1.0):
             raise CommandError("--min-accuracy must be between 0.0 and 1.0.")
 
-        price_tag_ids = _parse_int_list(options["price_tag_ids"])
-        proof_ids = _parse_int_list(options["proof_ids"])
         limit = options["limit"]
+        if limit < 0:
+            raise CommandError("--limit must be 0 or greater.")
+
+        price_tag_ids = _parse_int_list(options["price_tag_ids"], "--price-tag-ids")
+        proof_ids = _parse_int_list(options["proof_ids"], "--proof-ids")
         dry_run = options["dry_run"]
         output_json = options["output_json"]
 

@@ -1,8 +1,10 @@
 import logging
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from django.utils import timezone
+from google.genai import errors
 
 from open_prices.common import google as common_google
 from open_prices.proofs import constants as proof_constants
@@ -37,14 +39,16 @@ def _normalize_text(value: Any) -> str | None:
     return text or None
 
 
-def _prices_match(expected: Any, actual: Any, tolerance: float = 0.01) -> bool:
+def _prices_match(
+    expected: Any, actual: Any, tolerance: Decimal = Decimal("0.01")
+) -> bool:
     if expected is None and actual is None:
         return True
     if expected is None or actual is None:
         return False
     try:
-        return abs(float(expected) - float(actual)) < tolerance
-    except (TypeError, ValueError):
+        return abs(Decimal(str(expected)) - Decimal(str(actual))) < tolerance
+    except (InvalidOperation, TypeError, ValueError):
         return False
 
 
@@ -59,8 +63,8 @@ def compare_price_tag_extraction(
         "type": expected.get("type") == actual.get("type"),
         "barcode": _normalize_text(expected.get("barcode"))
         == _normalize_text(actual.get("barcode")),
-        "category_tag": _normalize_text(expected.get("category_tag"))
-        == _normalize_text(actual.get("category_tag")),
+        "category": _normalize_text(expected.get("category"))
+        == _normalize_text(actual.get("category")),
         "product_name": _normalize_text(expected.get("product_name"))
         == _normalize_text(actual.get("product_name")),
         "price": _prices_match(
@@ -81,20 +85,20 @@ def compare_receipt_extraction(
     expected_count = (
         len(expected_items)
         if isinstance(expected_items, list)
-        else expected.get("receipt_price_count")
+        else expected.get("item_count")
     )
     actual_count = (
         len(actual_items)
         if isinstance(actual_items, list)
-        else actual.get("receipt_price_count")
+        else actual.get("item_count")
     )
     return {
         "date": expected.get("date") == actual.get("date"),
         "currency": _normalize_text(expected.get("currency"))
         == _normalize_text(actual.get("currency")),
-        "receipt_price_total": _prices_match(
-            expected.get("receipt_price_total"),
-            actual.get("receipt_price_total"),
+        "total_price": _prices_match(
+            expected.get("total_price"),
+            actual.get("total_price"),
         ),
         "item_count": expected_count == actual_count,
     }
@@ -163,7 +167,7 @@ def evaluate_price_tags(
     modifying stored predictions, and compare against the latest baseline.
     """
     price_tags = _get_reference_price_tags(price_tag_ids=price_tag_ids, limit=limit)
-    fields = ("type", "barcode", "category_tag", "product_name", "price", "currency")
+    fields = ("type", "barcode", "category", "product_name", "price", "currency")
     if dry_run:
         return {
             "total": len(price_tags),
@@ -189,6 +193,26 @@ def evaluate_price_tags(
         )
         if baseline is None:
             failed += 1
+            results.append(
+                {
+                    "price_tag_id": price_tag.id,
+                    "status": "baseline_missing",
+                    "field_matches": {field: False for field in fields},
+                    "accuracy": 0.0,
+                }
+            )
+            continue
+
+        if not isinstance(baseline.data, dict) or not baseline.data:
+            failed += 1
+            results.append(
+                {
+                    "price_tag_id": price_tag.id,
+                    "status": "baseline_invalid",
+                    "field_matches": {field: False for field in fields},
+                    "accuracy": 0.0,
+                }
+            )
             continue
 
         proof = price_tag.proof
@@ -206,7 +230,20 @@ def evaluate_price_tags(
             continue
 
         cropped_image = crop_image(proof.file_path_full, price_tag.bounding_box)
-        response = extract_from_price_tag(cropped_image)
+        try:
+            response = extract_from_price_tag(cropped_image)
+        except errors.APIError:
+            logger.exception("Gemini API error for price_tag %s", price_tag.id)
+            failed += 1
+            results.append(
+                {
+                    "price_tag_id": price_tag.id,
+                    "status": "extraction_failed",
+                    "field_matches": {field: False for field in fields},
+                    "accuracy": 0.0,
+                }
+            )
+            continue
         if response.parsed is None:
             failed += 1
             results.append(
@@ -260,7 +297,7 @@ def evaluate_receipts(
     stored predictions, and compare against the latest baseline.
     """
     proofs = _get_reference_receipt_proofs(proof_ids=proof_ids, limit=limit)
-    fields = ("date", "currency", "receipt_price_total", "item_count")
+    fields = ("date", "currency", "total_price", "item_count")
     if dry_run:
         return {
             "total": len(proofs),
@@ -286,6 +323,26 @@ def evaluate_receipts(
         )
         if baseline is None:
             failed += 1
+            results.append(
+                {
+                    "proof_id": proof.id,
+                    "status": "baseline_missing",
+                    "field_matches": {field: False for field in fields},
+                    "accuracy": 0.0,
+                }
+            )
+            continue
+
+        if not isinstance(baseline.data, dict) or not baseline.data:
+            failed += 1
+            results.append(
+                {
+                    "proof_id": proof.id,
+                    "status": "baseline_invalid",
+                    "field_matches": {field: False for field in fields},
+                    "accuracy": 0.0,
+                }
+            )
             continue
 
         image = open_proof_image_cv2(proof)
@@ -302,8 +359,21 @@ def evaluate_receipts(
             )
             continue
 
-        actual_data = extract_from_receipt(image)
-        if not isinstance(actual_data, dict):
+        try:
+            actual_data = extract_from_receipt(image)
+        except errors.APIError:
+            logger.exception("Gemini API error for receipt proof %s", proof.id)
+            failed += 1
+            results.append(
+                {
+                    "proof_id": proof.id,
+                    "status": "extraction_failed",
+                    "field_matches": {field: False for field in fields},
+                    "accuracy": 0.0,
+                }
+            )
+            continue
+        if not isinstance(actual_data, dict) or not actual_data:
             failed += 1
             results.append(
                 {

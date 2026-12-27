@@ -3560,14 +3560,14 @@ class GenAIEvaluationTest(TestCase):
         expected = {
             "type": "PRODUCT",
             "barcode": "3017620422003",
-            "category_tag": None,
+            "category": None,
             "product_name": "Nutella 400g",
             "selected_price": {"price": 3.49, "currency": "EUR"},
         }
         actual = {
             "type": "PRODUCT",
             "barcode": "3017620422003",
-            "category_tag": None,
+            "category": None,
             "product_name": "nutella 400g ",
             "selected_price": {"price": "3.49", "currency": "eur"},
         }
@@ -3576,11 +3576,24 @@ class GenAIEvaluationTest(TestCase):
             {
                 "type": True,
                 "barcode": True,
-                "category_tag": True,
+                "category": True,
                 "product_name": True,
                 "price": True,
                 "currency": True,
             },
+        )
+        # Strict 0.01 Decimal boundary
+        self.assertFalse(
+            compare_price_tag_extraction(
+                {**expected, "selected_price": {"price": "1.00", "currency": "EUR"}},
+                {**actual, "selected_price": {"price": "1.01", "currency": "EUR"}},
+            )["price"]
+        )
+        self.assertFalse(
+            compare_price_tag_extraction(
+                {**expected, "selected_price": {"price": "2.00", "currency": "EUR"}},
+                {**actual, "selected_price": {"price": "2.01", "currency": "EUR"}},
+            )["price"]
         )
 
     def test_compare_receipt_extraction(self):
@@ -3589,13 +3602,13 @@ class GenAIEvaluationTest(TestCase):
         expected = {
             "date": "2026-01-15",
             "currency": "EUR",
-            "receipt_price_total": 12.5,
+            "total_price": 12.5,
             "items": [{"product_name": "Milk"}, {"product_name": "Bread"}],
         }
         actual = {
             "date": "2026-01-15",
             "currency": "eur",
-            "receipt_price_total": 12.50,
+            "total_price": 12.50,
             "items": [{"product_name": "Milk"}],
         }
         self.assertEqual(
@@ -3603,7 +3616,7 @@ class GenAIEvaluationTest(TestCase):
             {
                 "date": True,
                 "currency": True,
-                "receipt_price_total": True,
+                "total_price": True,
                 "item_count": False,
             },
         )
@@ -3630,7 +3643,7 @@ class GenAIEvaluationTest(TestCase):
                 data={
                     "type": "PRODUCT",
                     "barcode": "3017620422003",
-                    "category_tag": None,
+                    "category": None,
                     "product_name": "Nutella",
                     "selected_price": {"price": 3.5, "currency": "EUR"},
                 },
@@ -3648,7 +3661,7 @@ class GenAIEvaluationTest(TestCase):
                 data={
                     "date": "2026-01-15",
                     "currency": "EUR",
-                    "receipt_price_total": 10.0,
+                    "total_price": 10.0,
                     "items": [{"product_name": "Apple"}],
                 },
             )
@@ -3660,7 +3673,7 @@ class GenAIEvaluationTest(TestCase):
                     "model_dump": lambda self: {
                         "type": "PRODUCT",
                         "barcode": "3017620422003",
-                        "category_tag": None,
+                        "category": None,
                         "product_name": "Nutella",
                         "selected_price": {"price": 3.5, "currency": "EUR"},
                     }
@@ -3688,7 +3701,7 @@ class GenAIEvaluationTest(TestCase):
                     return_value={
                         "date": "2026-01-15",
                         "currency": "EUR",
-                        "receipt_price_total": 10.0,
+                        "total_price": 10.0,
                         "items": [{"product_name": "Apple"}],
                     },
                 ),
@@ -3744,3 +3757,57 @@ class GenAIEvaluationTest(TestCase):
                     min_accuracy=0.8,
                     stdout=io.StringIO(),
                 )
+
+        # Empty explicit filters and negative --limit raise CommandError
+        for kwargs in [
+            {"types": ","},
+            {"proof_ids": ","},
+            {"price_tag_ids": ","},
+            {"limit": -1},
+        ]:
+            with self.subTest(kwargs=kwargs), self.assertRaises(CommandError):
+                management.call_command(
+                    "evaluate_genai_predictions", stdout=io.StringIO(), **kwargs
+                )
+
+    def test_evaluate_receipts_rejects_empty_prediction_and_records_api_error(self):
+        from google.genai import errors
+
+        from open_prices.proofs.ml.evaluation import evaluate_receipts
+
+        with override_settings(IMAGES_DIR=self.tmp_dir):
+            receipt_proof = ProofFactory(
+                type=proof_constants.TYPE_RECEIPT,
+                file_path=self.image_path.name,
+            )
+            ProofPredictionFactory(
+                proof=receipt_proof,
+                type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+                data={},
+            )
+            with patch(
+                "open_prices.proofs.ml.evaluation.open_proof_image_cv2",
+                return_value=np.ones((50, 50, 3), dtype=np.uint8),
+            ):
+                empty_baseline_report = evaluate_receipts(proof_ids=[receipt_proof.id])
+            self.assertEqual(empty_baseline_report["failed"], 1)
+            self.assertEqual(empty_baseline_report["overall_accuracy"], 0.0)
+
+            ProofPrediction.objects.filter(proof=receipt_proof).update(
+                data={"date": "2026-01-15", "currency": "EUR", "items": []}
+            )
+            with (
+                patch(
+                    "open_prices.proofs.ml.evaluation.open_proof_image_cv2",
+                    return_value=np.ones((50, 50, 3), dtype=np.uint8),
+                ),
+                patch(
+                    "open_prices.proofs.ml.evaluation.extract_from_receipt",
+                    side_effect=errors.APIError(429, {"error": {"message": "rate"}}),
+                ),
+            ):
+                api_error_report = evaluate_receipts(proof_ids=[receipt_proof.id])
+            self.assertEqual(api_error_report["failed"], 1)
+            self.assertEqual(
+                api_error_report["results"][0]["status"], "extraction_failed"
+            )
