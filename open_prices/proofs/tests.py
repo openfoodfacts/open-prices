@@ -3701,9 +3701,7 @@ class GenAIEvaluationTest(TestCase):
         self.assertEqual(
             PriceTagPrediction.objects.filter(price_tag=price_tag).count(), 1
         )
-        self.assertEqual(
-            ProofPrediction.objects.filter(proof=receipt_proof).count(), 1
-        )
+        self.assertEqual(ProofPrediction.objects.filter(proof=receipt_proof).count(), 1)
 
     def test_evaluate_genai_predictions_command_dry_run_output_and_threshold(self):
         from django.core.management.base import CommandError

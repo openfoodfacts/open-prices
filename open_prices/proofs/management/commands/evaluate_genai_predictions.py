@@ -125,9 +125,7 @@ class Command(BaseCommand):
             )
 
         if not dry_run and min_accuracy is not None:
-            total_evaluated = sum(
-                p["evaluated"] for p in report["pipelines"].values()
-            )
+            total_evaluated = sum(p["evaluated"] for p in report["pipelines"].values())
             if total_evaluated == 0:
                 raise CommandError(
                     "No reference predictions were evaluated; cannot verify --min-accuracy."
