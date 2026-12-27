@@ -3539,3 +3539,210 @@ class FixProofFieldsCommandTest(TestCase):
         self.assertEqual(
             mock_set_missing_fields.call_args.args[0].id, proof_without_location.id
         )
+
+
+class GenAIEvaluationTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.tmp_dir = Path(tempfile.mkdtemp())
+        cls.image_path = cls.tmp_dir / "test_proof.jpg"
+        image = np.ones((100, 100, 3), dtype=np.uint8) * 255
+        cv2.imwrite(str(cls.image_path), image)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp_dir, ignore_errors=True)
+        super().tearDownClass()
+
+    def test_compare_price_tag_extraction(self):
+        from open_prices.proofs.ml.evaluation import compare_price_tag_extraction
+
+        expected = {
+            "type": "PRODUCT",
+            "barcode": "3017620422003",
+            "category_tag": None,
+            "product_name": "Nutella 400g",
+            "selected_price": {"price": 3.49, "currency": "EUR"},
+        }
+        actual = {
+            "type": "PRODUCT",
+            "barcode": "3017620422003",
+            "category_tag": None,
+            "product_name": "nutella 400g ",
+            "selected_price": {"price": "3.49", "currency": "eur"},
+        }
+        self.assertEqual(
+            compare_price_tag_extraction(expected, actual),
+            {
+                "type": True,
+                "barcode": True,
+                "category_tag": True,
+                "product_name": True,
+                "price": True,
+                "currency": True,
+            },
+        )
+
+    def test_compare_receipt_extraction(self):
+        from open_prices.proofs.ml.evaluation import compare_receipt_extraction
+
+        expected = {
+            "date": "2026-01-15",
+            "currency": "EUR",
+            "receipt_price_total": 12.5,
+            "items": [{"product_name": "Milk"}, {"product_name": "Bread"}],
+        }
+        actual = {
+            "date": "2026-01-15",
+            "currency": "eur",
+            "receipt_price_total": 12.50,
+            "items": [{"product_name": "Milk"}],
+        }
+        self.assertEqual(
+            compare_receipt_extraction(expected, actual),
+            {
+                "date": True,
+                "currency": True,
+                "receipt_price_total": True,
+                "item_count": False,
+            },
+        )
+
+    def test_evaluate_price_tags_and_receipts_do_not_mutate_db(self):
+        from open_prices.proofs.ml.evaluation import (
+            evaluate_price_tags,
+            evaluate_receipts,
+        )
+
+        with override_settings(IMAGES_DIR=self.tmp_dir):
+            pt_proof = ProofFactory(
+                type=proof_constants.TYPE_PRICE_TAG,
+                file_path=self.image_path.name,
+            )
+            price_tag = PriceTagFactory(
+                proof=pt_proof, bounding_box=[0.1, 0.1, 0.9, 0.9]
+            )
+            PriceTagPrediction.objects.create(
+                price_tag=price_tag,
+                type=proof_constants.PRICE_TAG_EXTRACTION_TYPE,
+                model_name="gemini",
+                model_version="gemini-2.5-flash",
+                data={
+                    "type": "PRODUCT",
+                    "barcode": "3017620422003",
+                    "category_tag": None,
+                    "product_name": "Nutella",
+                    "selected_price": {"price": 3.5, "currency": "EUR"},
+                },
+            )
+
+            receipt_proof = ProofFactory(
+                type=proof_constants.TYPE_RECEIPT,
+                file_path=self.image_path.name,
+            )
+            ProofPredictionFactory(
+                proof=receipt_proof,
+                type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+                model_name="gemini",
+                model_version="gemini-2.5-flash",
+                data={
+                    "date": "2026-01-15",
+                    "currency": "EUR",
+                    "receipt_price_total": 10.0,
+                    "items": [{"product_name": "Apple"}],
+                },
+            )
+
+            mock_parsed = type(
+                "MockParsed",
+                (),
+                {
+                    "model_dump": lambda self: {
+                        "type": "PRODUCT",
+                        "barcode": "3017620422003",
+                        "category_tag": None,
+                        "product_name": "Nutella",
+                        "selected_price": {"price": 3.5, "currency": "EUR"},
+                    }
+                },
+            )()
+            mock_gemini_response = type(
+                "MockGeminiResponse", (), {"parsed": mock_parsed}
+            )()
+
+            with (
+                patch(
+                    "open_prices.proofs.ml.evaluation.crop_image",
+                    return_value=np.ones((50, 50, 3), dtype=np.uint8),
+                ),
+                patch(
+                    "open_prices.proofs.ml.evaluation.extract_from_price_tag",
+                    return_value=mock_gemini_response,
+                ),
+                patch(
+                    "open_prices.proofs.ml.evaluation.open_proof_image_cv2",
+                    return_value=np.ones((50, 50, 3), dtype=np.uint8),
+                ),
+                patch(
+                    "open_prices.proofs.ml.evaluation.extract_from_receipt",
+                    return_value={
+                        "date": "2026-01-15",
+                        "currency": "EUR",
+                        "receipt_price_total": 10.0,
+                        "items": [{"product_name": "Apple"}],
+                    },
+                ),
+            ):
+                pt_report = evaluate_price_tags(price_tag_ids=[price_tag.id])
+                receipt_report = evaluate_receipts(proof_ids=[receipt_proof.id])
+
+        self.assertEqual(pt_report["overall_accuracy"], 1.0)
+        self.assertEqual(receipt_report["overall_accuracy"], 1.0)
+        self.assertEqual(
+            PriceTagPrediction.objects.filter(price_tag=price_tag).count(), 1
+        )
+        self.assertEqual(
+            ProofPrediction.objects.filter(proof=receipt_proof).count(), 1
+        )
+
+    def test_evaluate_genai_predictions_command_dry_run_output_and_threshold(self):
+        from django.core.management.base import CommandError
+
+        receipt_proof = ProofFactory(type=proof_constants.TYPE_RECEIPT)
+        ProofPredictionFactory(
+            proof=receipt_proof,
+            type=proof_constants.PROOF_PREDICTION_RECEIPT_EXTRACTION_TYPE,
+            data={"date": "2026-01-15", "currency": "EUR", "items": []},
+        )
+
+        # Dry run writes report without calling Gemini
+        output_file = self.tmp_dir / "eval_report.json"
+        management.call_command(
+            "evaluate_genai_predictions",
+            types="receipt_extraction",
+            proof_ids=str(receipt_proof.id),
+            dry_run=True,
+            output_json=str(output_file),
+            stdout=io.StringIO(),
+        )
+        self.assertTrue(output_file.exists())
+
+        # Threshold failure raises CommandError
+        with (
+            patch(
+                "open_prices.proofs.ml.evaluation.open_proof_image_cv2",
+                return_value=np.ones((50, 50, 3), dtype=np.uint8),
+            ),
+            patch(
+                "open_prices.proofs.ml.evaluation.extract_from_receipt",
+                return_value={"date": "2026-01-01", "currency": "USD", "items": [{}]},
+            ),
+        ):
+            with self.assertRaises(CommandError):
+                management.call_command(
+                    "evaluate_genai_predictions",
+                    types="receipt_extraction",
+                    proof_ids=str(receipt_proof.id),
+                    min_accuracy=0.8,
+                    stdout=io.StringIO(),
+                )
