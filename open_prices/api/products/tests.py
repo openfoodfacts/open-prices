@@ -1,3 +1,4 @@
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -318,70 +319,6 @@ class ProductOffCreateOrUpdateApiTest(TestCase):
                 self.assertIn(field, response.data)
 
 
-class ProductLastPriceApiTest(TestCase):
-    @classmethod
-    def setUpTestData(cls):
-        cls.product_with_prices = ProductFactory(code="8001505005707")
-        cls.product_without_prices = ProductFactory(code="3017620422003")
-        cls.older_price = PriceFactory(
-            product=cls.product_with_prices,
-            product_code=cls.product_with_prices.code,
-            price=2.50,
-            currency="EUR",
-            date="2025-01-01",
-        )
-        cls.latest_price = PriceFactory(
-            product=cls.product_with_prices,
-            product_code=cls.product_with_prices.code,
-            price=3.25,
-            currency="EUR",
-            date="2025-02-01",
-        )
-        cls.duplicate_newer_price = PriceFactory(
-            product=cls.product_with_prices,
-            product_code=cls.product_with_prices.code,
-            price=9.99,
-            currency="EUR",
-            date="2025-03-01",
-            duplicate_of=cls.latest_price,
-        )
-
-    def test_product_list_includes_last_price(self):
-        response = self.client.get(reverse("api:products-list"))
-        self.assertEqual(response.status_code, 200)
-        items_by_id = {item["id"]: item for item in response.data["items"]}
-        self.assertEqual(
-            items_by_id[self.product_with_prices.id]["last_price"]["id"],
-            self.latest_price.id,
-        )
-        self.assertEqual(
-            items_by_id[self.product_with_prices.id]["last_price"]["price"],
-            3.25,
-        )
-        self.assertIsNone(items_by_id[self.product_without_prices.id]["last_price"])
-
-    def test_product_detail_and_get_by_code_include_last_price(self):
-        detail_response = self.client.get(
-            reverse("api:products-detail", args=[self.product_with_prices.id])
-        )
-        self.assertEqual(detail_response.status_code, 200)
-        self.assertEqual(detail_response.data["last_price"]["id"], self.latest_price.id)
-
-        by_code_response = self.client.get(
-            reverse("api:products-get-by-code", args=[self.product_with_prices.code])
-        )
-        self.assertEqual(by_code_response.status_code, 200)
-        self.assertEqual(
-            by_code_response.data["last_price"]["id"], self.latest_price.id
-        )
-
-        no_price_response = self.client.get(
-            reverse("api:products-get-by-code", args=[self.product_without_prices.code])
-        )
-        self.assertEqual(no_price_response.status_code, 200)
-        self.assertIsNone(no_price_response.data["last_price"])
-
-
 class ProductOffUploadImageApiTest(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -457,25 +394,27 @@ class ProductLastPriceApiTest(TestCase):
         cls.older_price = PriceFactory(
             product=cls.product_with_prices,
             product_code=cls.product_with_prices.code,
-            price=2.50,
+            price=Decimal("2.50"),
             currency="EUR",
             date="2025-01-01",
         )
         cls.latest_price = PriceFactory(
             product=cls.product_with_prices,
             product_code=cls.product_with_prices.code,
-            price=3.25,
+            price=Decimal("3.25"),
             currency="EUR",
             date="2025-02-01",
         )
         cls.duplicate_newer_price = PriceFactory(
             product=cls.product_with_prices,
             product_code=cls.product_with_prices.code,
-            price=9.99,
+            price=Decimal("9.99"),
             currency="EUR",
             date="2025-03-01",
-            duplicate_of=cls.latest_price,
         )
+        cls.duplicate_newer_price.__class__.objects.filter(
+            id=cls.duplicate_newer_price.id
+        ).update(duplicate_of=cls.latest_price)
 
     def test_product_list_includes_last_price(self):
         response = self.client.get(reverse("api:products-list"))
