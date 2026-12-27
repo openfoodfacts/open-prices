@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
-from django.db.models import Count, Exists, OuterRef, Q, Subquery, signals
+from django.db.models import Count, Exists, F, OuterRef, Q, Subquery, signals
 from django.dispatch import receiver
 from django.utils import timezone
 from django_q.tasks import async_task
@@ -37,7 +37,7 @@ class ProductQuerySet(CountsQuerySetMixin, ApproximateCountQuerySet):
                 product_id=OuterRef("pk"),
                 duplicate_of__isnull=True,
             )
-            .order_by("-date", "-created", "-id")
+            .order_by(F("date").desc(nulls_last=True), "-created", "-id")
             .values("id")[:1]
         )
         return self.annotate(last_price_id=Subquery(latest_price_id))

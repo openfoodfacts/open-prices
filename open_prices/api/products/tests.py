@@ -415,9 +415,26 @@ class ProductLastPriceApiTest(TestCase):
         cls.duplicate_newer_price.__class__.objects.filter(
             id=cls.duplicate_newer_price.id
         ).update(duplicate_of=cls.latest_price)
+        # Higher IDs with older date or undated should not outrank latest_price
+        cls.higher_id_older_price = PriceFactory(
+            product=cls.product_with_prices,
+            product_code=cls.product_with_prices.code,
+            price=Decimal("1.99"),
+            currency="EUR",
+            date="2024-01-01",
+        )
+        cls.higher_id_undated_price = PriceFactory(
+            product=cls.product_with_prices,
+            product_code=cls.product_with_prices.code,
+            price=Decimal("4.50"),
+            currency="EUR",
+            date=None,
+        )
 
     def test_product_list_includes_last_price(self):
-        response = self.client.get(reverse("api:products-list"))
+        # 2 approximate/exact count queries + 1 paginated product query + 1 in_bulk price query
+        with self.assertNumQueries(4):
+            response = self.client.get(reverse("api:products-list"))
         self.assertEqual(response.status_code, 200)
         items_by_id = {item["id"]: item for item in response.data["items"]}
         self.assertEqual(

@@ -46,7 +46,9 @@ class ProductViewSet(
             if (price_id := getattr(product, "last_price_id", None)) is not None
         ]
         last_prices_by_id = (
-            Price.objects.in_bulk(last_price_ids) if last_price_ids else {}
+            Price.objects.filter(duplicate_of__isnull=True).in_bulk(last_price_ids)
+            if last_price_ids
+            else {}
         )
         serializer = self.get_serializer(
             products,
