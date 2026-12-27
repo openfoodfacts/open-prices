@@ -8,9 +8,9 @@ from rest_framework.response import Response
 
 from open_prices.api.products.filters import ProductFilter
 from open_prices.api.products.serializers import (
-    ProductFullSerializer,
     ProductOffUpdateRequestSerializer,
     ProductOffUploadImageRequestSerializer,
+    ProductWithLastPriceSerializer,
 )
 from open_prices.api.utils import get_object_or_drf_404
 from open_prices.common.authentication import CustomAuthentication
@@ -18,6 +18,7 @@ from open_prices.common.openfoodfacts import (
     create_or_update_product_in_off,
     upload_product_image_in_off,
 )
+from open_prices.prices.models import Price
 from open_prices.products.models import Product
 
 
@@ -26,14 +27,38 @@ class ProductViewSet(
 ):
     authentication_classes = []  # see get_authenticators
     permission_classes = [IsAuthenticatedOrReadOnly]
-    queryset = Product.objects.all()
-    serializer_class = ProductFullSerializer
+    queryset = Product.objects.with_last_price()
+    serializer_class = ProductWithLastPriceSerializer
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_class = ProductFilter
     ordering_fields = (
         Product.OFF_SCORE_FIELDS + Product.COUNT_FIELDS + ["id", "created"]
     )
     ordering = ["id"]
+
+    def list(self, request: Request, *args, **kwargs) -> Response:
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        products = page if page is not None else queryset
+        last_price_ids = [
+            price_id
+            for product in products
+            if (price_id := getattr(product, "last_price_id", None)) is not None
+        ]
+        last_prices_by_id = (
+            Price.objects.in_bulk(last_price_ids) if last_price_ids else {}
+        )
+        serializer = self.get_serializer(
+            products,
+            many=True,
+            context={
+                **self.get_serializer_context(),
+                "last_prices_by_id": last_prices_by_id,
+            },
+        )
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def get_authenticators(self):
         if self.request and self.request.method in ["GET"]:

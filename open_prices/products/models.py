@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
-from django.db.models import Count, Exists, OuterRef, Q, signals
+from django.db.models import Count, Exists, OuterRef, Q, Subquery, signals
 from django.dispatch import receiver
 from django.utils import timezone
 from django_q.tasks import async_task
@@ -27,6 +27,20 @@ class ProductQuerySet(CountsQuerySetMixin, ApproximateCountQuerySet):
 
     def with_stats(self):
         return self.annotate(price_count_annotated=Count("prices", distinct=True))
+
+    def with_last_price(self):
+        """Annotate each product with the ID of its latest non-duplicate price."""
+        from open_prices.prices.models import Price
+
+        latest_price_id = (
+            Price.objects.filter(
+                product_id=OuterRef("pk"),
+                duplicate_of__isnull=True,
+            )
+            .order_by("-date", "-created", "-id")
+            .values("id")[:1]
+        )
+        return self.annotate(last_price_id=Subquery(latest_price_id))
 
     def with_counts(self):
         """
