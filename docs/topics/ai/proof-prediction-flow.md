@@ -1,8 +1,38 @@
-# Proof & Price Tag Prediction Flow
+# Proof Prediction Flow
 
 This document maps prediction-related operations for both proof and price tag creation.
 
-## Flow Diagram
+## Simplified overview
+
+### Price tag proofs
+
+```mermaid
+graph LR
+    A["Proof.save()<br/>(type = price tag)"] --> B["Async tasks via django-q<br/>(in parallel)"]
+    B --> C["OCR"]
+    B --> D["Type classification<br/>(Triton)"]
+    B --> E["Price tag detection<br/>(Triton)"]
+    E --> F["PriceTag.create<br/>(one per detection)"]
+    F --> G["PriceTag.save()"]
+    G --> H["Async tasks via django-q<br/>(in parallel)"]
+    H --> I["Classification<br/>(Triton)"]
+    H --> J["Extraction<br/>(Gemini)"]
+```
+
+### Receipt proofs
+
+```mermaid
+graph LR
+    A["Proof.save()<br/>(type = receipt)"] --> B["Async tasks via django-q<br/>(in parallel)"]
+    B --> C["OCR"]
+    B --> D["Type classification<br/>(Triton)"]
+    B --> E["Receipt anonymization<br/>(LLM)"]
+    B --> F["Receipt extraction<br/>(Gemini)"]
+    F --> G["ReceiptItem.create<br/>(once proof is not a draft)"]
+    A -->|"proof finalized<br/>(draft → not draft)"| G
+```
+
+## Detailed flow
 
 ```mermaid
 graph TD
