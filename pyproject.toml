@@ -30,6 +30,7 @@ dependencies = [
   "pydantic>=2.13.0",
   "pydantic-ai-slim[openai]>=1.107.7,<2.0.0",
   "pyjwt>=2.13.0,<3.0.0",
+  "pypdfium2==5.16.1",
   "requests>=2.33.0,<3.0.0",
   "sentry-sdk[django]>=2.43.0,<2.44.0",
   "typer>=0.20.0,<0.21.0",

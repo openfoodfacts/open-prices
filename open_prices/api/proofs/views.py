@@ -54,7 +54,11 @@ from open_prices.common.permission import (
 )
 from open_prices.prices import constants as price_constants
 from open_prices.proofs import constants as proof_constants
-from open_prices.proofs.constants import IMAGE_MAX_MEGAPIXELS, TYPE_RECEIPT
+from open_prices.proofs.constants import (
+    IMAGE_MAX_MEGAPIXELS,
+    PDF_MAX_PAGE_COUNT,
+    TYPE_RECEIPT,
+)
 from open_prices.proofs.models import (
     PriceTag,
     Proof,
@@ -84,7 +88,7 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             status=status.HTTP_400_BAD_REQUEST,
         )
     try:
-        # the file type is detected from its content (must be an allowed image)
+        # the file type is detected from its content (allowed image or PDF)
         img = open_image(file)
     except ImageTooLargeError:
         return Response(
@@ -100,7 +104,8 @@ def base_upload(request: Request, draft: bool = False) -> Response:
         return Response(
             {
                 "file": [
-                    "Upload a valid image. The file is not an image or is corrupted."
+                    f"Upload a valid image or PDF (max {PDF_MAX_PAGE_COUNT} pages). "
+                    "The file is not an image or a PDF, or is corrupted."
                 ]
             },
             status=status.HTTP_400_BAD_REQUEST,

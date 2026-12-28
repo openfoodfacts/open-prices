@@ -3,7 +3,10 @@ import logging
 import os
 import random
 import string
+import subprocess
+import sys
 import warnings
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
@@ -11,7 +14,7 @@ import cv2
 import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 from open_prices.common import utils
@@ -37,12 +40,12 @@ def open_image(
 
     The content type sent by the client is ignored: the file must be an
     image in one of the allowed formats (decoded entirely, to also detect
-    images truncated in their body).
+    images truncated in their body), or a PDF (rendered into an image).
     The size of the image is checked before decoding it (RAM usage).
 
     :raises ImageTooLargeError: if the image has too many pixels
-    :raises ValueError: if the file is not a valid image of an allowed format
-        (the uploaded file can't be used anymore)
+    :raises ValueError: if the file is not a valid image of an allowed format,
+        or a valid PDF (the uploaded file can't be used anymore)
     """
     max_pixels = proof_constants.IMAGE_MAX_MEGAPIXELS * 1_000_000
     # raised by some decoders on malformed files: SyntaxError (ex: broken PNG),
@@ -58,6 +61,10 @@ def open_image(
     # raised by Pillow above ~179 MP
     except Image.DecompressionBombError as e:
         raise ImageTooLargeError("Image too large") from e
+    # not an image: PDF, or invalid file
+    except UnidentifiedImageError:
+        file.seek(0)
+        return open_pdf_as_image(file)
     except decoding_errors as e:
         raise ValueError("Not a valid image") from e
     # NOTE: closing the image also closes the uploaded file (no seek after)
@@ -113,6 +120,46 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> Image.Image:
     )
     # the converted image (ex: to generate the thumbnail)
     return image
+
+
+def open_pdf_as_image(
+    file: InMemoryUploadedFile | TemporaryUploadedFile,
+) -> Image.Image:
+    """Render the pages of the uploaded PDF into a single image (pages one
+    below the other, on a white background).
+
+    Done in another process, with limited memory & time: a malicious PDF
+    can't take down the API worker (see pdf_renderer.py).
+
+    :raises ValueError: if the file is not a valid PDF, has too many pages,
+        or needs too much memory or time to be rendered
+    """
+    command = [
+        sys.executable,
+        "-P",  # don't import the modules of this directory
+        str(Path(__file__).parent / "pdf_renderer.py"),
+        f"--max-memory-mb={proof_constants.PDF_RENDER_MAX_MEMORY_MB}",
+        f"--max-page-count={proof_constants.PDF_MAX_PAGE_COUNT}",
+        f"--dpi={proof_constants.PDF_RENDER_DPI}",
+        f"--max-width={proof_constants.PDF_IMAGE_MAX_WIDTH}",
+        f"--max-height={proof_constants.IMAGE_WEBP_MAX_SIZE}",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            input=file.read(),
+            capture_output=True,
+            check=True,
+            timeout=proof_constants.PDF_RENDER_TIMEOUT_SECONDS,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        logger.info("PDF not rendered: %s", (e.stderr or b"")[-500:])
+        raise ValueError("PDF not rendered") from e
+    finally:
+        file.seek(0)
+    img = Image.open(BytesIO(result.stdout), formats=["PPM"])
+    img.load()
+    return img
 
 
 def generate_full_path(current_dir: Path, file_stem: str, extension: str) -> Path:
@@ -194,8 +241,8 @@ def store_image(
     """
     Create a file in the images directory with a random name and the
     correct extension (detected from the image content), and its thumbnail.
-    Images in a format not displayed by all browsers (HEIC, AVIF) are
-    converted to WebP.
+    Images in a format not displayed by all browsers (HEIC, AVIF) and
+    rendered PDFs are converted to WebP.
 
     :param img: the uploaded image, already decoded (see open_image)
     :param file: the uploaded file (stored as is if not converted)
@@ -204,7 +251,8 @@ def store_image(
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    convert_to_webp = img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
+    # rendered PDFs (PPM) are also converted
+    convert_to_webp = img.format not in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
     extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
         "WEBP" if convert_to_webp else str(img.format)
     ]

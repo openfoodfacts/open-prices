@@ -14,10 +14,11 @@ from open_prices.proofs.models import (
 )
 
 PROOF_FILE_HELP_TEXT = (
-    f"Image ({', '.join(proof_constants.IMAGE_FORMAT_LIST)}), "
+    f"Image ({', '.join(proof_constants.IMAGE_FORMAT_LIST)}) "
+    f"or PDF (max {proof_constants.PDF_MAX_PAGE_COUNT} pages), "
     "its format is detected from its content. "
     f"{' & '.join(proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST)} images "
-    "(ex: HEIC) are converted to WebP."
+    "(ex: HEIC) and PDFs are converted to WebP."
 )
 
 
