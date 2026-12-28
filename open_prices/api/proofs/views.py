@@ -1,10 +1,12 @@
 from pathlib import Path
 
 from django.conf import settings
+from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from django_q.tasks import async_task
 from drf_spectacular.utils import extend_schema
+from PIL import Image
 from rest_framework import filters, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import MultiPartParser
@@ -52,7 +54,7 @@ from open_prices.common.permission import (
 )
 from open_prices.prices import constants as price_constants
 from open_prices.proofs import constants as proof_constants
-from open_prices.proofs.constants import TYPE_RECEIPT
+from open_prices.proofs.constants import IMAGE_MAX_MEGAPIXELS, TYPE_RECEIPT
 from open_prices.proofs.models import (
     PriceTag,
     Proof,
@@ -60,24 +62,40 @@ from open_prices.proofs.models import (
     ml_predictions_enabled,
 )
 from open_prices.proofs.utils import (
+    ImageTooLargeError,
     compute_file_md5,
+    delete_stored_image,
+    open_image,
     save_anonymized_receipt,
-    store_file,
+    store_image,
 )
 
 
 def base_upload(request: Request, draft: bool = False) -> Response:
-    # build proof
+    """Upload a proof image.
+
+    The image is only stored once the proof is valid (fields, owner, not a
+    duplicate): invalid requests leave no file behind.
+    """
     file = request.data.get("file")
     if not file:
         return Response(
             {"file": ["This field is required."]},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    # NOTE: image will be stored even if the proof serializer fails...
     try:
         # the file type is detected from its content (must be an allowed image)
-        file_path, mimetype, image_thumb_path = store_file(file)
+        img = open_image(file)
+    except ImageTooLargeError:
+        return Response(
+            {
+                "file": [
+                    f"Image too large: {IMAGE_MAX_MEGAPIXELS} megapixels max "
+                    "(ex: 12000 x 10000 pixels)."
+                ]
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     except ValueError:
         return Response(
             {
@@ -87,26 +105,30 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             },
             status=status.HTTP_400_BAD_REQUEST,
         )
-    image_md5_hash = compute_file_md5(file)
-    proof_create_data = {
-        "file_path": file_path,
-        "mimetype": mimetype,
-        "image_thumb_path": image_thumb_path,
-        "draft": draft,
-        **{
-            key: request.data.get(key)
-            for key in Proof.CREATE_FIELDS
-            if key in request.data
-        },
-    }
-    # validate
-    serializer = ProofCreateSerializer(data=proof_create_data)
+    with img:
+        return _create_proof_from_image(request, file, img, draft)
+
+
+def _create_proof_from_image(
+    request: Request,
+    file: InMemoryUploadedFile | TemporaryUploadedFile,
+    img: Image.Image,
+    draft: bool,
+) -> Response:
+    # validate (the file fields are set when saving, once the image is stored)
+    serializer = ProofCreateSerializer(
+        data={
+            "draft": draft,
+            **{
+                key: request.data.get(key)
+                for key in Proof.CREATE_FIELDS
+                if key in request.data
+            },
+        }
+    )
     serializer.is_valid(raise_exception=True)
     if draft and not serializer.validated_data.get("ready_for_llm_processing", True):
         # Draft proofs are processed by the LLM models (AI-assisted pages)
-        (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
-        if image_thumb_path:
-            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
         return Response(
             {
                 "detail": "A draft proof cannot be uploaded with ready_for_llm_processing=false."
@@ -141,7 +163,8 @@ def base_upload(request: Request, draft: bool = False) -> Response:
 
     # We check if a proof with the same MD5 hash already exists,
     # uploaded by the same user, with the same type, location and date.
-    # If yes, we return it instead of creating a new one
+    # If yes, we return it instead of creating a new one (the file isn't stored)
+    image_md5_hash = compute_file_md5(file)
     duplicate_proof = Proof.objects.filter(
         image_md5_hash=image_md5_hash,
         owner=owner,
@@ -152,10 +175,6 @@ def base_upload(request: Request, draft: bool = False) -> Response:
         date=serializer.validated_data.get("date"),
     ).first()
     if duplicate_proof:
-        # We remove the uploaded file (& its thumbnail) as it's a duplicate
-        (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
-        if image_thumb_path:
-            (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
         response_status_code = status.HTTP_200_OK
         # see note in common/openfoodfacts.py
         if common_openfoodfacts.is_smoothie_app_version_leq_4_20(source):
@@ -166,7 +185,12 @@ def base_upload(request: Request, draft: bool = False) -> Response:
             status=response_status_code,
         )
 
+    # store the image (& its thumbnail)
+    file_path, mimetype, image_thumb_path = store_image(img, file)
     save_kwargs = {
+        "file_path": file_path,
+        "mimetype": mimetype,
+        "image_thumb_path": image_thumb_path,
         "owner": owner,
         "image_md5_hash": image_md5_hash,
         "source": source,
@@ -175,7 +199,14 @@ def base_upload(request: Request, draft: bool = False) -> Response:
     if common_openfoodfacts.is_smoothie_app_version_4_20(source):
         save_kwargs["ready_for_price_tag_validation"] = False
     # save
-    proof = serializer.save(**save_kwargs)
+    try:
+        # rolled back if a post_save signal fails: no proof without its files
+        with transaction.atomic():
+            proof = serializer.save(**save_kwargs)
+    except Exception:
+        # no orphan files
+        delete_stored_image(file_path, image_thumb_path)
+        raise
     # return full proof
     return Response(ProofFullSerializer(proof).data, status=status.HTTP_201_CREATED)
 

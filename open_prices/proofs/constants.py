@@ -22,6 +22,9 @@ IMAGE_FORMAT_EXTENSION_MIMETYPE = {
     "PNG": (".png", "image/png"),
     "WEBP": (".webp", "image/webp"),
 }
+# Max size of an uploaded image, checked before decoding it (RAM usage:
+# ~360 MB for an RGB image of this size). Above the 108 MP photos of some phones
+IMAGE_MAX_MEGAPIXELS = 120
 # Conversion to WebP
 IMAGE_WEBP_QUALITY = 80
 IMAGE_WEBP_MAX_SIZE = 16383  # max width & height of a WebP image

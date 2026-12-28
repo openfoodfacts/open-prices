@@ -11,7 +11,9 @@ A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs ar
 
 - `POST /api/v1/proofs/upload` (and `POST /api/v1/proofs/drafts/upload` for draft receipts)
 - anonymous uploads are allowed (except drafts)
-- max request size: 50 MB
+- limits:
+  - max request size: 50 MB
+  - max image size: 120 megapixels (ex: 12000 × 10000 pixels), checked before decoding the image (a small file can decode into a huge image)
 
 ## What the clients send
 
@@ -38,6 +40,7 @@ HEIC/HEIF and AVIF images are not displayed by all browsers, so they are convert
 
 ## Storage
 
+- the file is only stored once the proof is valid (fields, authentication, not a duplicate)
 - files are stored with a random name (not guessable), in directories of 1000 files, and served from `/img` (ex: `/img/0042/dWQ5Hjm1H6.webp`)
 - a 400px thumbnail is generated (without EXIF data)
 
