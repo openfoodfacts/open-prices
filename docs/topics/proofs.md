@@ -2,11 +2,22 @@
 
 A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs are images, uploaded by the web app, the mobile app or API clients.
 
+!!! info "Coming soon"
+
+    - PDF upload (converted to a WebP image): [#513](https://github.com/openfoodfacts/open-prices/issues/513)
+    - conversion of every uploaded image to WebP in the backend: [#577](https://github.com/openfoodfacts/open-prices/issues/577)
+
 ## Upload
 
 - `POST /api/v1/proofs/upload` (and `POST /api/v1/proofs/drafts/upload` for draft receipts)
 - anonymous uploads are allowed (except drafts)
 - max request size: 50 MB
+
+## What the clients send
+
+- Web app: images are compressed & converted to WebP in the browser before the upload (quality 0.8, full resolution, EXIF data not kept). HEIC images can't be converted outside Safari: see [open-prices-frontend#1346](https://github.com/openfoodfacts/open-prices-frontend/issues/1346)
+- Mobile app: images are cropped/rotated in the app, then re-encoded to JPEG
+- Other API clients: the file is stored as sent (if in an accepted format)
 
 ## Accepted formats
 

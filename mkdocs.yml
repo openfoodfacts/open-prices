@@ -26,6 +26,7 @@ theme:
         icon: material/brightness-4
         name: Switch to light mode
 markdown_extensions:
+  - admonition
   - footnotes
   - mdx_truly_sane_lists
   - pymdownx.highlight
