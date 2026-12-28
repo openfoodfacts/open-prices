@@ -9,9 +9,10 @@ from typing import Literal
 
 import cv2
 import numpy as np
+import pypdfium2 as pdfium
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 from open_prices.common import utils
@@ -37,12 +38,12 @@ def open_image(
 
     The content type sent by the client is ignored: the file must be an
     image in one of the allowed formats (decoded entirely, to also detect
-    images truncated in their body).
+    images truncated in their body), or a PDF (rendered into an image).
     The size of the image is checked before decoding it (RAM usage).
 
     :raises ImageTooLargeError: if the image has too many pixels
-    :raises ValueError: if the file is not a valid image of an allowed format
-        (the uploaded file can't be used anymore)
+    :raises ValueError: if the file is not a valid image of an allowed format,
+        or a valid PDF (the uploaded file can't be used anymore)
     """
     max_pixels = proof_constants.IMAGE_MAX_MEGAPIXELS * 1_000_000
     # raised by some decoders on malformed files: SyntaxError (ex: broken PNG),
@@ -58,6 +59,10 @@ def open_image(
     # raised by Pillow above ~179 MP
     except Image.DecompressionBombError as e:
         raise ImageTooLargeError("Image too large") from e
+    # not an image: PDF, or invalid file
+    except UnidentifiedImageError:
+        file.seek(0)
+        return open_pdf_as_image(file)
     except decoding_errors as e:
         raise ValueError("Not a valid image") from e
     # NOTE: closing the image also closes the uploaded file (no seek after)
@@ -113,6 +118,65 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> Image.Image:
     )
     # the converted image (ex: to generate the thumbnail)
     return image
+
+
+def open_pdf_as_image(
+    file: InMemoryUploadedFile | TemporaryUploadedFile,
+) -> Image.Image:
+    """Render the pages of the uploaded PDF into a single image (pages one
+    below the other, on a white background).
+
+    The resolution is lowered if needed, to fit the max width of the image
+    and the max height of a WebP image.
+
+    :raises ValueError: if the file is not a valid PDF, or has too many pages
+    """
+    try:
+        pdf = pdfium.PdfDocument(file.read())
+    # PdfiumError: invalid or password-protected PDF
+    except pdfium.PdfiumError as e:
+        raise ValueError("Not a valid PDF") from e
+    finally:
+        file.seek(0)
+    try:
+        page_count = len(pdf)
+        if not 1 <= page_count <= proof_constants.PDF_MAX_PAGE_COUNT:
+            raise ValueError(f"PDF page count not allowed: {page_count}")
+        # page sizes in points (1/72 inch), rotation included
+        page_sizes = [pdf.get_page_size(index) for index in range(page_count)]
+        max_page_width = max(width for width, _ in page_sizes)
+        total_page_height = sum(height for _, height in page_sizes)
+        if max_page_width <= 0 or total_page_height <= 0:
+            raise ValueError("Not a valid PDF")
+        scale = min(
+            proof_constants.PDF_RENDER_DPI / 72,
+            proof_constants.PDF_IMAGE_MAX_WIDTH / max_page_width,
+            proof_constants.IMAGE_WEBP_MAX_SIZE / total_page_height,
+        )
+        page_images = []
+        for index in range(page_count):
+            page = pdf[index]
+            try:
+                page_images.append(page.render(scale=scale).to_pil())
+            finally:
+                page.close()
+    except pdfium.PdfiumError as e:
+        raise ValueError("Not a valid PDF") from e
+    finally:
+        pdf.close()
+    img = Image.new(
+        "RGB",
+        (
+            max(page_image.width for page_image in page_images),
+            sum(page_image.height for page_image in page_images),
+        ),
+        "white",
+    )
+    y = 0
+    for page_image in page_images:
+        img.paste(page_image, (0, y))
+        y += page_image.height
+    return img
 
 
 def generate_full_path(current_dir: Path, file_stem: str, extension: str) -> Path:
@@ -194,8 +258,8 @@ def store_image(
     """
     Create a file in the images directory with a random name and the
     correct extension (detected from the image content), and its thumbnail.
-    Images in a format not displayed by all browsers (HEIC, AVIF) are
-    converted to WebP.
+    Images in a format not displayed by all browsers (HEIC, AVIF) and
+    rendered PDFs are converted to WebP.
 
     :param img: the uploaded image, already decoded (see open_image)
     :param file: the uploaded file (stored as is if not converted)
@@ -204,7 +268,8 @@ def store_image(
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    convert_to_webp = img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
+    # rendered PDFs don't have a format: also converted
+    convert_to_webp = img.format not in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
     extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
         "WEBP" if convert_to_webp else str(img.format)
     ]

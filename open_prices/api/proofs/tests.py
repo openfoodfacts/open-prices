@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+import pypdfium2 as pdfium
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
@@ -71,6 +72,17 @@ def create_fake_image(color: float | tuple[float] | str | None = "black") -> byt
     image.save(fp, format="WEBP")
     fp.seek(0)
     return fp
+
+
+def create_fake_pdf(page_sizes: list[tuple[float, float]]) -> bytes:
+    """Create a PDF with blank pages of the given sizes (in points)."""
+    pdf = pdfium.PdfDocument.new()
+    for width, height in page_sizes:
+        pdf.new_page(width, height)
+    fp = BytesIO()
+    pdf.save(fp)
+    pdf.close()
+    return fp.getvalue()
 
 
 def clean_uploaded_proofs():
@@ -577,7 +589,16 @@ class ProofUploadApiTest(TestCase):
                 b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
                 "image/svg+xml",
             ),
-            ("PDF", "proof.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"),
+            ("invalid PDF", "proof.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"),
+            ("PDF without pages", "proof.pdf", create_fake_pdf([]), "application/pdf"),
+            (
+                "PDF with too many pages",
+                "proof.pdf",
+                create_fake_pdf(
+                    [(595, 842)] * (proof_constants.PDF_MAX_PAGE_COUNT + 1)
+                ),
+                "application/pdf",
+            ),
             ("GIF", "proof.gif", gif_fp.getvalue(), "image/gif"),
             (
                 "malformed PNG",
@@ -865,6 +886,84 @@ class ProofUploadApiTest(TestCase):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.data.get("detail"), "duplicate")
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_pdf_converted_to_webp(self):
+        # PDF: pages rendered one below the other, in a single WebP image
+        for name, page_sizes, image_size in [
+            # A4 at 200 DPI
+            ("1 page", [(595, 842)], (1653, 2339)),
+            ("2 pages", [(595, 842), (300, 1000)], (1653, 2339 + 2778)),
+            # resolution lowered to fit the max width of the image
+            ("huge page", [(14400, 14400)], (2000, 2000)),
+            # resolution lowered to fit the max height of a WebP image
+            ("long pages", [(595, 5000)] * 3, (650, 16383)),
+            ("10 pages", [(595, 842)] * 10, (1158, 16383)),
+        ]:
+            with self.subTest(name):
+                file_content = create_fake_pdf(page_sizes)
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile(
+                            "proof.pdf", file_content, content_type="application/pdf"
+                        ),
+                    },
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.data["file_path"].endswith(".webp"))
+                self.assertEqual(response.data["mimetype"], "image/webp")
+                self.assertTrue(response.data["image_thumb_path"].endswith(".webp"))
+                with Image.open(
+                    settings.IMAGES_DIR / response.data["file_path"]
+                ) as stored_image:
+                    self.assertEqual(stored_image.format, "WEBP")
+                    self.assertEqual(stored_image.size, image_size)
+                # the MD5 hash is the one of the uploaded file (duplicate detection)
+                self.assertEqual(
+                    Proof.objects.get(id=response.data["id"]).image_md5_hash,
+                    hashlib.md5(file_content).hexdigest(),
+                )
+        # same PDF uploaded again: duplicate, not stored twice
+        response = self.client.post(
+            self.url,
+            {
+                **self.data,
+                "file": SimpleUploadedFile(
+                    "proof.pdf", file_content, content_type="application/pdf"
+                ),
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data.get("detail"), "duplicate")
+        self.assertEqual(
+            len([path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()]),
+            5 * 2,  # images & thumbnails of the 5 PDFs
+        )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_pdf_detected_from_content(self):
+        jpeg_fp = BytesIO()
+        Image.new("RGB", (100, 100), color="red").save(jpeg_fp, format="JPEG")
+        pdf_content = create_fake_pdf([(595, 842)])
+        for name, file_content, mimetype in [
+            ("bytes before the PDF header", b"\r\n" + pdf_content, "image/webp"),
+            # also readable as a PDF, but it's an image
+            ("JPEG + PDF", jpeg_fp.getvalue() + pdf_content, "image/jpeg"),
+        ]:
+            with self.subTest(name):
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile("proof.jpg", file_content),
+                    },
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.data["mimetype"], mimetype)
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [

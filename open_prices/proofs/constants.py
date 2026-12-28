@@ -28,6 +28,10 @@ IMAGE_MAX_MEGAPIXELS = 120
 # Conversion to WebP
 IMAGE_WEBP_QUALITY = 80
 IMAGE_WEBP_MAX_SIZE = 16383  # max width & height of a WebP image
+# PDF: converted to a single WebP image (pages one below the other)
+PDF_MAX_PAGE_COUNT = 10
+PDF_RENDER_DPI = 200
+PDF_IMAGE_MAX_WIDTH = 2000
 
 # SINGLE_SHOP: same location, date & currency
 TYPE_GROUP_SINGLE_SHOP = "SINGLE_SHOP"

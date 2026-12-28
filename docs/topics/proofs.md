@@ -4,7 +4,6 @@ A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs ar
 
 !!! info "Coming soon"
 
-    - PDF upload (converted to a WebP image): [#513](https://github.com/openfoodfacts/open-prices/issues/513)
     - conversion of every uploaded image to WebP in the backend: [#577](https://github.com/openfoodfacts/open-prices/issues/577)
 
 ## Upload
@@ -32,11 +31,18 @@ The format is detected from the file content: the file name and the content type
 | WebP | as is (`.webp`) |
 | HEIC/HEIF | converted to WebP |
 | AVIF | converted to WebP |
+| PDF (max 10 pages) | converted to WebP |
 
 HEIC/HEIF and AVIF images are not displayed by all browsers, so they are converted to WebP:
 
 - the image is rotated according to its EXIF orientation
 - its metadata (EXIF, XMP: GPS position, date...) is not kept, only the color profile
+
+PDFs (ex: receipts received by email) are accepted for all proof types, and rendered into a single WebP image:
+
+- the pages are rendered at 200 DPI, one below the other
+- the resolution is lowered if needed, to fit a max width of 2000 pixels (and the max height of a WebP image: 16383 pixels, reached above 7 A4 pages)
+- the PDF itself is not kept
 
 ## Storage
 
