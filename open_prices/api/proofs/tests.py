@@ -791,6 +791,29 @@ class ProofUploadApiTest(TestCase):
         )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_store_error_no_file_stored(self):
+        # partial files are removed if the image can't be stored entirely
+        def save_partially(self, fp, *args, **kwargs):
+            Path(fp).write_bytes(b"partial")
+            raise OSError("No space left on device")
+
+        for name, image_format in [
+            ("thumbnail error", "JPEG"),
+            ("conversion error", "HEIF"),
+        ]:
+            with self.subTest(name):
+                fp = BytesIO()
+                Image.new("RGB", (100, 100), color="red").save(fp, format=image_format)
+                file = SimpleUploadedFile("proof", fp.getvalue())
+                with patch.object(Image.Image, "save", save_partially):
+                    with self.assertRaises(OSError):
+                        self.client.post(self.url, {**self.data, "file": file})
+                self.assertEqual(Proof.objects.count(), 0)
+                self.assertEqual(
+                    [p for p in settings.IMAGES_DIR.rglob("*") if p.is_file()], []
+                )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_converted_to_webp(self):
         # HEIC & AVIF: not displayed by all browsers, converted to WebP
         # (rotated according to the EXIF orientation, without the EXIF data)

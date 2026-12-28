@@ -214,18 +214,24 @@ def store_image(
     current_dir = select_proof_image_dir(settings.IMAGES_DIR)
     current_dir.mkdir(exist_ok=True, parents=True)
     file_full_path = generate_full_path(current_dir, file_stem, extension)
-    if convert_to_webp:
-        img = save_image_as_webp(img, file_full_path)
-    else:
-        # write the content of the file to the new file
-        # (from its start: it may have already been read, ex: to compute its hash)
-        file.seek(0)
-        with file_full_path.open("wb") as f:
-            f.write(file.read())
-    # create a thumbnail
-    image_thumb_path = generate_thumbnail(
-        img, current_dir, current_dir.name, file_stem, extension, mimetype
-    )
+    try:
+        if convert_to_webp:
+            img = save_image_as_webp(img, file_full_path)
+        else:
+            # write the content of the file to the new file
+            # (from its start: it may have already been read, ex: to compute its hash)
+            file.seek(0)
+            with file_full_path.open("wb") as f:
+                f.write(file.read())
+        # create a thumbnail
+        image_thumb_path = generate_thumbnail(
+            img, current_dir, current_dir.name, file_stem, extension, mimetype
+        )
+    except Exception:
+        # no orphan or partial files (image & thumbnail)
+        for path in current_dir.glob(f"{file_stem}.*"):
+            path.unlink(missing_ok=True)
+        raise
     # Build file_path
     file_path = generate_relative_path(current_dir.name, file_stem, extension)
     return (file_path, mimetype, image_thumb_path)
