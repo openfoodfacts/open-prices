@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import struct
@@ -16,7 +17,7 @@ from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
 from freezegun import freeze_time
-from PIL import Image
+from PIL import ExifTags, Image
 
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
@@ -546,6 +547,13 @@ class ProofUploadApiTest(TestCase):
                 + struct.pack(">I", zlib.crc32(chunk_type + chunk_data))
             )
 
+        # AVIF with a broken primary item ID: Pillow raises a RuntimeError
+        avif_fp = BytesIO()
+        Image.new("RGB", (100, 100), color="red").save(avif_fp, format="AVIF")
+        malformed_avif_content = bytearray(avif_fp.getvalue())
+        pitm_index = malformed_avif_content.find(b"pitm")
+        malformed_avif_content[pitm_index + 8 : pitm_index + 10] = b"\xff\xff"
+
         png_pixels = zlib.compress(b"\x00" + b"\x00\x00\x00" * 4)
         malformed_png_content = (
             b"\x89PNG\r\n\x1a\n"
@@ -587,6 +595,12 @@ class ProofUploadApiTest(TestCase):
                 "proof.jpg",
                 jpeg_content[: len(jpeg_content) // 2],
                 "image/jpeg",
+            ),
+            (
+                "malformed AVIF",
+                "proof.avif",
+                bytes(malformed_avif_content),
+                "image/avif",
             ),
         ]:
             with self.subTest(name):
@@ -661,6 +675,59 @@ class ProofUploadApiTest(TestCase):
                 self.assertTrue(response.data["file_path"].endswith(extension))
                 self.assertEqual(response.data["mimetype"], mimetype)
                 self.assertTrue(response.data["image_thumb_path"].endswith(extension))
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp(self):
+        # HEIC & AVIF: not displayed by all browsers, converted to WebP
+        # (rotated according to the EXIF orientation, without the EXIF data)
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6  # rotated 90°
+        exif[ExifTags.Base.GPSInfo] = {ExifTags.GPS.GPSLatitude: (48.0, 51.0, 24.0)}
+        for image_format, color in [("HEIF", "red"), ("AVIF", "blue")]:
+            with self.subTest(image_format=image_format):
+                fp = BytesIO()
+                Image.new("RGB", (200, 100), color=color).save(
+                    fp, format=image_format, exif=exif.tobytes()
+                )
+                file_content = fp.getvalue()
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile(
+                            "proof.heic", file_content, content_type=""
+                        ),
+                    },
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.data["file_path"].endswith(".webp"))
+                self.assertEqual(response.data["mimetype"], "image/webp")
+                self.assertTrue(response.data["image_thumb_path"].endswith(".webp"))
+                with Image.open(
+                    settings.IMAGES_DIR / response.data["file_path"]
+                ) as stored_image:
+                    self.assertEqual(stored_image.format, "WEBP")
+                    self.assertEqual(stored_image.size, (100, 200))
+                    self.assertEqual(dict(stored_image.getexif()), {})
+                # the MD5 hash is the one of the uploaded file (duplicate detection)
+                self.assertEqual(
+                    Proof.objects.get(id=response.data["id"]).image_md5_hash,
+                    hashlib.md5(file_content).hexdigest(),
+                )
+                # same file uploaded again: duplicate
+                response = self.client.post(
+                    self.url,
+                    {
+                        **self.data,
+                        "file": SimpleUploadedFile(
+                            "proof.heic", file_content, content_type=""
+                        ),
+                    },
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data.get("detail"), "duplicate")
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [

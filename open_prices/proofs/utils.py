@@ -11,6 +11,7 @@ import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
 from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
 
 from open_prices.common import utils
 from open_prices.prices import constants as price_constants
@@ -20,11 +21,14 @@ from open_prices.proofs.models import PriceTag, Proof, ReceiptItem
 
 logger = logging.getLogger(__name__)
 
+# HEIC/HEIF support in Pillow (format "HEIF")
+register_heif_opener()
 
-def get_image_extension_and_mimetype(
+
+def open_image(
     file: InMemoryUploadedFile | TemporaryUploadedFile,
-) -> tuple[str, str]:
-    """Get the extension and mimetype of the image, from its content.
+) -> Image.Image:
+    """Open and decode the uploaded image (to be closed by the caller).
 
     The content type sent by the client is ignored: the file must be an
     image in one of the allowed formats (decoded entirely, to also detect
@@ -33,21 +37,60 @@ def get_image_extension_and_mimetype(
     :raises ValueError: if the file is not a valid image of an allowed format
     """
     try:
-        with Image.open(file, formats=proof_constants.IMAGE_FORMAT_LIST) as img:
+        img = Image.open(file, formats=proof_constants.IMAGE_FORMAT_LIST)
+        try:
             # open() only reads the header: load() decodes the image
             img.load()
-            image_format = img.format
-    # SyntaxError: raised by some decoders on malformed files (ex: broken PNG)
-    except (OSError, SyntaxError, Image.DecompressionBombError) as e:
+        except BaseException:
+            img.close()
+            raise
+    # raised by some decoders on malformed files: SyntaxError (ex: broken PNG),
+    # RuntimeError (ex: broken AVIF), EOFError (truncated files)
+    except (
+        OSError,
+        SyntaxError,
+        RuntimeError,
+        EOFError,
+        Image.DecompressionBombError,
+    ) as e:
         raise ValueError("Not a valid image") from e
     finally:
         file.seek(0)
-    extension_and_mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE.get(
-        image_format or ""
+    if not img.format or not (
+        img.format in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
+        or img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
+    ):
+        img.close()
+        raise ValueError(f"Image format not allowed: {img.format}")
+    return img
+
+
+def save_image_as_webp(img: Image.Image, file_full_path: Path) -> None:
+    """Convert the image to WebP, and save it at the given path.
+
+    The image is rotated according to its EXIF orientation, and its
+    metadata (EXIF, XMP: GPS position...) is not kept (only the ICC profile).
+    """
+    # TODO: the EXIF data is lost after this conversion (the original file
+    # is not kept). To use it later (ex: suggest a location from the GPS
+    # position, or the date), extract it before (img.getexif()) and store it
+    # in a private field: never in the stored image, which is public.
+    icc_profile = img.info.get("icc_profile")
+    image = ImageOps.exif_transpose(img)
+    if image.mode not in ("RGB", "RGBA"):
+        image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+    # only resized if bigger than the max size of a WebP image
+    image.thumbnail(
+        (proof_constants.IMAGE_WEBP_MAX_SIZE, proof_constants.IMAGE_WEBP_MAX_SIZE),
+        Image.Resampling.LANCZOS,
     )
-    if extension_and_mimetype is None:
-        raise ValueError(f"Image format not allowed: {image_format}")
-    return extension_and_mimetype
+    save_kwargs = {"icc_profile": icc_profile} if icc_profile else {}
+    image.save(
+        file_full_path,
+        format="WEBP",
+        quality=proof_constants.IMAGE_WEBP_QUALITY,
+        **save_kwargs,
+    )
 
 
 def generate_full_path(current_dir: Path, file_stem: str, extension: str) -> Path:
@@ -131,6 +174,8 @@ def store_file(
     """
     Create a file in the images directory with a random name and the
     correct extension (detected from the image content).
+    Images in a format not displayed by all browsers (HEIC, AVIF) are
+    converted to WebP.
 
     :param file: the file to save
     :return: the file path, the mimetype and the thumbnail path
@@ -139,16 +184,25 @@ def store_file(
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    extension, mimetype = get_image_extension_and_mimetype(file)
-    # We store the images in directories containing up to 1000 images
-    # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
-    # This is used to prevent the base image directory from containing too many files  # noqa
-    current_dir = select_proof_image_dir(settings.IMAGES_DIR)
-    current_dir.mkdir(exist_ok=True, parents=True)
-    file_full_path = generate_full_path(current_dir, file_stem, extension)
-    # write the content of the file to the new file
-    with file_full_path.open("wb") as f:
-        f.write(file.file.read())
+    with open_image(file) as img:
+        convert_to_webp = (
+            img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
+        )
+        extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
+            "WEBP" if convert_to_webp else str(img.format)
+        ]
+        # We store the images in directories containing up to 1000 images
+        # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
+        # This is used to prevent the base image directory from containing too many files  # noqa
+        current_dir = select_proof_image_dir(settings.IMAGES_DIR)
+        current_dir.mkdir(exist_ok=True, parents=True)
+        file_full_path = generate_full_path(current_dir, file_stem, extension)
+        if convert_to_webp:
+            save_image_as_webp(img, file_full_path)
+        else:
+            # write the content of the file to the new file
+            with file_full_path.open("wb") as f:
+                f.write(file.file.read())
     # create a thumbnail
     image_thumb_path = generate_thumbnail(
         current_dir, current_dir.name, file_stem, extension, mimetype

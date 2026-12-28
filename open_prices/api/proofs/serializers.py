@@ -4,12 +4,20 @@ from open_prices.api.locations.serializers import LocationSerializer
 from open_prices.common import history
 from open_prices.locations.models import Location
 from open_prices.prices.models import Price
+from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.models import (
     PriceTag,
     PriceTagPrediction,
     Proof,
     ProofPrediction,
     ReceiptItem,
+)
+
+PROOF_FILE_HELP_TEXT = (
+    f"Image ({', '.join(proof_constants.IMAGE_FORMAT_LIST)}), "
+    "its format is detected from its content. "
+    f"{' & '.join(proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST)} images "
+    "(ex: HEIC) are converted to WebP."
 )
 
 
@@ -56,7 +64,9 @@ class ProofFullSerializer(ProofSerializer):
 
 
 class ProofUploadSerializer(serializers.ModelSerializer):
-    file = serializers.FileField(required=True, use_url=False)
+    file = serializers.FileField(
+        required=True, use_url=False, help_text=PROOF_FILE_HELP_TEXT
+    )
     location_id = serializers.PrimaryKeyRelatedField(
         queryset=Location.objects.all(), source="location", required=False
     )
@@ -69,7 +79,9 @@ class ProofUploadSerializer(serializers.ModelSerializer):
 class ProofDraftUploadSerializer(serializers.ModelSerializer):
     """Serializer for draft proof upload - accepts only the file and type fields."""
 
-    file = serializers.FileField(required=True, use_url=False)
+    file = serializers.FileField(
+        required=True, use_url=False, help_text=PROOF_FILE_HELP_TEXT
+    )
 
     class Meta:
         model = Proof
