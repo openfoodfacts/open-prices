@@ -44,8 +44,15 @@ def open_image(
         except BaseException:
             img.close()
             raise
-    # SyntaxError: raised by some decoders on malformed files (ex: broken PNG)
-    except (OSError, SyntaxError, Image.DecompressionBombError) as e:
+    # raised by some decoders on malformed files: SyntaxError (ex: broken PNG),
+    # RuntimeError (ex: broken AVIF), EOFError (truncated files)
+    except (
+        OSError,
+        SyntaxError,
+        RuntimeError,
+        EOFError,
+        Image.DecompressionBombError,
+    ) as e:
         raise ValueError("Not a valid image") from e
     finally:
         file.seek(0)

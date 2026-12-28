@@ -547,6 +547,13 @@ class ProofUploadApiTest(TestCase):
                 + struct.pack(">I", zlib.crc32(chunk_type + chunk_data))
             )
 
+        # AVIF with a broken primary item ID: Pillow raises a RuntimeError
+        avif_fp = BytesIO()
+        Image.new("RGB", (100, 100), color="red").save(avif_fp, format="AVIF")
+        malformed_avif_content = bytearray(avif_fp.getvalue())
+        pitm_index = malformed_avif_content.find(b"pitm")
+        malformed_avif_content[pitm_index + 8 : pitm_index + 10] = b"\xff\xff"
+
         png_pixels = zlib.compress(b"\x00" + b"\x00\x00\x00" * 4)
         malformed_png_content = (
             b"\x89PNG\r\n\x1a\n"
@@ -588,6 +595,12 @@ class ProofUploadApiTest(TestCase):
                 "proof.jpg",
                 jpeg_content[: len(jpeg_content) // 2],
                 "image/jpeg",
+            ),
+            (
+                "malformed AVIF",
+                "proof.avif",
+                bytes(malformed_avif_content),
+                "image/avif",
             ),
         ]:
             with self.subTest(name):
