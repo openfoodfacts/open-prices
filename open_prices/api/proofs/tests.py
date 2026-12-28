@@ -915,9 +915,10 @@ class ProofUploadApiTest(TestCase):
             ("2 pages", [(595, 842), (300, 1000)], (1653, 2339 + 2778)),
             # resolution lowered to fit the max width of the image
             ("huge page", [(14400, 14400)], (2000, 2000)),
+            ("wide page", [(722, 300)], (2000, 832)),
             # resolution lowered to fit the max height of a WebP image
-            ("long pages", [(595, 5000)] * 3, (650, 16383)),
-            ("10 pages", [(595, 842)] * 10, (1158, 16383)),
+            ("long pages", [(595, 5000)] * 3, (650, 16380)),
+            ("10 pages", [(595, 842)] * 10, (1157, 16380)),
         ]:
             with self.subTest(name):
                 file_content = create_fake_pdf(page_sizes)
@@ -960,7 +961,7 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(response.data.get("detail"), "duplicate")
         self.assertEqual(
             len([path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()]),
-            5 * 2,  # images & thumbnails of the 5 PDFs
+            6 * 2,  # images & thumbnails of the 6 PDFs
         )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))

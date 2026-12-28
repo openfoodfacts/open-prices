@@ -43,10 +43,11 @@ def render_pdf(
     total_page_height = sum(height for _, height in page_sizes)
     if max_page_width <= 0 or total_page_height <= 0:
         raise ValueError("PDF page size not allowed")
+    # the size of each rendered page is rounded up to the next pixel: keep a margin
     scale = min(
         dpi / 72,
-        max_width / max_page_width,
-        max_height / total_page_height,
+        (max_width - 0.01) / max_page_width,
+        (max_height - page_count) / total_page_height,
     )
     page_images = [
         pdf[index].render(scale=scale).to_pil() for index in range(page_count)
