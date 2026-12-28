@@ -3,13 +3,15 @@ import logging
 import os
 import random
 import string
+import subprocess
+import sys
 import warnings
+from io import BytesIO
 from pathlib import Path
 from typing import Literal
 
 import cv2
 import numpy as np
-import pypdfium2 as pdfium
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -126,56 +128,37 @@ def open_pdf_as_image(
     """Render the pages of the uploaded PDF into a single image (pages one
     below the other, on a white background).
 
-    The resolution is lowered if needed, to fit the max width of the image
-    and the max height of a WebP image.
+    Done in another process, with limited memory & time: a malicious PDF
+    can't take down the API worker (see pdf_renderer.py).
 
-    :raises ValueError: if the file is not a valid PDF, or has too many pages
+    :raises ValueError: if the file is not a valid PDF, has too many pages,
+        or needs too much memory or time to be rendered
     """
+    command = [
+        sys.executable,
+        "-P",  # don't import the modules of this directory
+        str(Path(__file__).parent / "pdf_renderer.py"),
+        f"--max-memory-mb={proof_constants.PDF_RENDER_MAX_MEMORY_MB}",
+        f"--max-page-count={proof_constants.PDF_MAX_PAGE_COUNT}",
+        f"--dpi={proof_constants.PDF_RENDER_DPI}",
+        f"--max-width={proof_constants.PDF_IMAGE_MAX_WIDTH}",
+        f"--max-height={proof_constants.IMAGE_WEBP_MAX_SIZE}",
+    ]
     try:
-        pdf = pdfium.PdfDocument(file.read())
-    # PdfiumError: invalid or password-protected PDF
-    except pdfium.PdfiumError as e:
-        raise ValueError("Not a valid PDF") from e
+        result = subprocess.run(
+            command,
+            input=file.read(),
+            capture_output=True,
+            check=True,
+            timeout=proof_constants.PDF_RENDER_TIMEOUT_SECONDS,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        logger.info("PDF not rendered: %s", (e.stderr or b"")[-500:])
+        raise ValueError("PDF not rendered") from e
     finally:
         file.seek(0)
-    try:
-        page_count = len(pdf)
-        if not 1 <= page_count <= proof_constants.PDF_MAX_PAGE_COUNT:
-            raise ValueError(f"PDF page count not allowed: {page_count}")
-        # page sizes in points (1/72 inch), rotation included
-        page_sizes = [pdf.get_page_size(index) for index in range(page_count)]
-        max_page_width = max(width for width, _ in page_sizes)
-        total_page_height = sum(height for _, height in page_sizes)
-        if max_page_width <= 0 or total_page_height <= 0:
-            raise ValueError("Not a valid PDF")
-        scale = min(
-            proof_constants.PDF_RENDER_DPI / 72,
-            proof_constants.PDF_IMAGE_MAX_WIDTH / max_page_width,
-            proof_constants.IMAGE_WEBP_MAX_SIZE / total_page_height,
-        )
-        page_images = []
-        for index in range(page_count):
-            page = pdf[index]
-            try:
-                page_images.append(page.render(scale=scale).to_pil())
-            finally:
-                page.close()
-    except pdfium.PdfiumError as e:
-        raise ValueError("Not a valid PDF") from e
-    finally:
-        pdf.close()
-    img = Image.new(
-        "RGB",
-        (
-            max(page_image.width for page_image in page_images),
-            sum(page_image.height for page_image in page_images),
-        ),
-        "white",
-    )
-    y = 0
-    for page_image in page_images:
-        img.paste(page_image, (0, y))
-        y += page_image.height
+    img = Image.open(BytesIO(result.stdout), formats=["PPM"])
+    img.load()
     return img
 
 
@@ -268,7 +251,7 @@ def store_image(
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    # rendered PDFs don't have a format: also converted
+    # rendered PDFs (PPM) are also converted
     convert_to_webp = img.format not in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
     extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
         "WEBP" if convert_to_webp else str(img.format)

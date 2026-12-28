@@ -43,6 +43,7 @@ PDFs (ex: receipts received by email) are accepted for all proof types, and rend
 - the pages are rendered at 200 DPI, one below the other
 - the resolution is lowered if needed, to fit a max width of 2000 pixels (and the max height of a WebP image: 16383 pixels, reached above 7 A4 pages)
 - the PDF itself is not kept
+- PDFs needing more than 1 GB of RAM or 15 seconds to be rendered are refused (rendered in a separate process)
 
 ## Storage
 

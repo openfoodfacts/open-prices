@@ -32,6 +32,9 @@ IMAGE_WEBP_MAX_SIZE = 16383  # max width & height of a WebP image
 PDF_MAX_PAGE_COUNT = 10
 PDF_RENDER_DPI = 200
 PDF_IMAGE_MAX_WIDTH = 2000
+# limits of the process rendering the PDF (a small file can use GBs of RAM)
+PDF_RENDER_MAX_MEMORY_MB = 1024
+PDF_RENDER_TIMEOUT_SECONDS = 15
 
 # SINGLE_SHOP: same location, date & currency
 TYPE_GROUP_SINGLE_SHOP = "SINGLE_SHOP"

@@ -85,6 +85,25 @@ def create_fake_pdf(page_sizes: list[tuple[float, float]]) -> bytes:
     return fp.getvalue()
 
 
+def create_fake_pdf_with_content(content: bytes, decoded_size_mb: int = 0) -> bytes:
+    """Create a PDF with one page, and the given (compressed) page content,
+    padded with spaces to reach the given size once decoded."""
+    compressor = zlib.compressobj()
+    compressed = compressor.compress(content)
+    for _ in range(decoded_size_mb):
+        compressed += compressor.compress(b" " * 1024 * 1024)
+    compressed += compressor.flush()
+    return (
+        b"%%PDF-1.7\n"
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents 4 0 R>>"
+        b"endobj\n"
+        b"4 0 obj<</Filter/FlateDecode/Length %d>>stream\n%s\nendstream endobj\n"
+        b"trailer<</Root 1 0 R>>\n%%%%EOF" % (len(compressed), compressed)
+    )
+
+
 def clean_uploaded_proofs():
     """
     Remove all images created during the test and all proofs/locations in DB.
@@ -943,6 +962,34 @@ class ProofUploadApiTest(TestCase):
             len([path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()]),
             5 * 2,  # images & thumbnails of the 5 PDFs
         )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_pdf_render_limits(self):
+        # rendered in another process, with limited memory & time
+        small_pdf = create_fake_pdf_with_content(b"1 0 0 rg 0 0 100 100 re f")
+        # a few hundred KB, but needs ~800 MB of RAM
+        bomb_pdf = create_fake_pdf_with_content(b"", decoded_size_mb=400)
+        self.assertLess(len(bomb_pdf), 1_000_000)
+        for name, file_content, limits, status_code in [
+            ("small PDF", small_pdf, {"PDF_RENDER_MAX_MEMORY_MB": 512}, 201),
+            ("too much memory", bomb_pdf, {"PDF_RENDER_MAX_MEMORY_MB": 512}, 400),
+            ("too long", small_pdf, {"PDF_RENDER_TIMEOUT_SECONDS": 0.001}, 400),
+        ]:
+            with self.subTest(name):
+                with patch.multiple(proof_constants, **limits):
+                    response = self.client.post(
+                        self.url,
+                        {
+                            **self.data,
+                            "file": SimpleUploadedFile("proof.pdf", file_content),
+                        },
+                    )
+                self.assertEqual(response.status_code, status_code)
+                if status_code == 400:
+                    self.assertIn(
+                        "Upload a valid image or PDF", response.data["file"][0]
+                    )
+        self.assertEqual(Proof.objects.count(), 1)
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_pdf_detected_from_content(self):
