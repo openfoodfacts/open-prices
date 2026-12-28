@@ -4,7 +4,7 @@
 
 The Open Prices core is built around 4 key objects:
 
-- `Proof`: the source evidence (receipt, shelf image, GDPR import, shop import)
+- `Proof`: the source evidence (receipt, shelf image, GDPR import, shop import), see [Proofs](proofs.md)
 - `Price`: one price extracted or entered from a proof
 - `Location`: where the price was observed (physical shop or online)
 - `Product`: the linked Open Food Facts product (if barcode) (or category tag if not)
