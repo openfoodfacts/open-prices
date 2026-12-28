@@ -992,6 +992,31 @@ class ProofUploadApiTest(TestCase):
         self.assertEqual(Proof.objects.count(), 1)
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_pdf_form_fields_rendered(self):
+        # page with only a filled form field
+        appearance = b"0 0 0 rg 0 0 50 50 re f"
+        pdf_content = (
+            b"%%PDF-1.7\n"
+            b"1 0 obj<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>>endobj\n"
+            b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+            b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Annots[4 0 R]>>"
+            b"endobj\n"
+            b"4 0 obj<</Type/Annot/Subtype/Widget/FT/Tx/T(total)/V(12.34)/F 4"
+            b"/Rect[25 25 75 75]/P 3 0 R/AP<</N 5 0 R>>>>endobj\n"
+            b"5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 50 50]/Length %d>>"
+            b"stream\n%s\nendstream endobj\n"
+            b"trailer<</Root 1 0 R>>\n%%%%EOF" % (len(appearance), appearance)
+        )
+        response = self.client.post(
+            self.url,
+            {**self.data, "file": SimpleUploadedFile("proof.pdf", pdf_content)},
+        )
+        self.assertEqual(response.status_code, 201)
+        with Image.open(settings.IMAGES_DIR / response.data["file_path"]) as image:
+            center = image.convert("L").getpixel((image.width // 2, image.height // 2))
+            self.assertLess(center, 50)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_pdf_detected_from_content(self):
         jpeg_fp = BytesIO()
         Image.new("RGB", (100, 100), color="red").save(jpeg_fp, format="JPEG")

@@ -32,6 +32,8 @@ def render_pdf(
     :raises pdfium.PdfiumError: if the PDF is invalid or password-protected
     """
     pdf = pdfium.PdfDocument(content)
+    # to also render the content of the form fields (before loading the pages)
+    pdf.init_forms()
     page_count = len(pdf)
     if not 1 <= page_count <= max_page_count:
         raise ValueError(f"PDF page count not allowed: {page_count}")
