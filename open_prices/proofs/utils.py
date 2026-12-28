@@ -3,6 +3,7 @@ import logging
 import os
 import random
 import string
+import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -25,6 +26,10 @@ logger = logging.getLogger(__name__)
 register_heif_opener()
 
 
+class ImageTooLargeError(ValueError):
+    """The image has more pixels than allowed (IMAGE_MAX_MEGAPIXELS)."""
+
+
 def open_image(
     file: InMemoryUploadedFile | TemporaryUploadedFile,
 ) -> Image.Image:
@@ -33,43 +38,58 @@ def open_image(
     The content type sent by the client is ignored: the file must be an
     image in one of the allowed formats (decoded entirely, to also detect
     images truncated in their body).
+    The size of the image is checked before decoding it (RAM usage).
 
+    :raises ImageTooLargeError: if the image has too many pixels
     :raises ValueError: if the file is not a valid image of an allowed format
+        (the uploaded file can't be used anymore)
     """
-    try:
-        img = Image.open(file, formats=proof_constants.IMAGE_FORMAT_LIST)
-        try:
-            # open() only reads the header: load() decodes the image
-            img.load()
-        except BaseException:
-            img.close()
-            raise
+    max_pixels = proof_constants.IMAGE_MAX_MEGAPIXELS * 1_000_000
     # raised by some decoders on malformed files: SyntaxError (ex: broken PNG),
-    # RuntimeError (ex: broken AVIF), EOFError (truncated files)
-    except (
-        OSError,
-        SyntaxError,
-        RuntimeError,
-        EOFError,
-        Image.DecompressionBombError,
-    ) as e:
+    # RuntimeError (ex: broken AVIF), EOFError (truncated files),
+    # ValueError (ex: broken HEIF)
+    decoding_errors = (OSError, SyntaxError, RuntimeError, EOFError, ValueError)
+    try:
+        with warnings.catch_warnings():
+            # Pillow warns above ~89 MP: the size is checked below
+            warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+            # open() only reads the header
+            img = Image.open(file, formats=proof_constants.IMAGE_FORMAT_LIST)
+    # raised by Pillow above ~179 MP
+    except Image.DecompressionBombError as e:
+        raise ImageTooLargeError("Image too large") from e
+    except decoding_errors as e:
         raise ValueError("Not a valid image") from e
-    finally:
-        file.seek(0)
+    # NOTE: closing the image also closes the uploaded file (no seek after)
+    if img.width * img.height > max_pixels:
+        img.close()
+        raise ImageTooLargeError(f"Image too large: {img.width}x{img.height}")
+    try:
+        # load() decodes the image
+        img.load()
+    except Image.DecompressionBombError as e:
+        img.close()
+        raise ImageTooLargeError("Image too large") from e
+    except decoding_errors as e:
+        img.close()
+        raise ValueError("Not a valid image") from e
     if not img.format or not (
         img.format in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
         or img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
     ):
         img.close()
         raise ValueError(f"Image format not allowed: {img.format}")
+    file.seek(0)
     return img
 
 
-def save_image_as_webp(img: Image.Image, file_full_path: Path) -> None:
+def save_image_as_webp(img: Image.Image, file_full_path: Path) -> Image.Image:
     """Convert the image to WebP, and save it at the given path.
 
     The image is rotated according to its EXIF orientation, and its
     metadata (EXIF, XMP: GPS position...) is not kept (only the ICC profile).
+
+    :return: the converted image
     """
     # TODO: the EXIF data is lost after this conversion (the original file
     # is not kept). To use it later (ex: suggest a location from the GPS
@@ -91,6 +111,8 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> None:
         quality=proof_constants.IMAGE_WEBP_QUALITY,
         **save_kwargs,
     )
+    # the converted image (ex: to generate the thumbnail)
+    return image
 
 
 def generate_full_path(current_dir: Path, file_stem: str, extension: str) -> Path:
@@ -133,83 +155,86 @@ def crop_image(
 
 
 def generate_thumbnail(
+    img: Image.Image,
     current_dir: Path,
     current_dir_id_str: str,
     file_stem: str,
     extension: str,
     mimetype: str,
     thumbnail_size: int = settings.THUMBNAIL_SIZE,
-) -> str | None:
-    """Generate a thumbnail for the image at the given path."""
-    if not mimetype.startswith("image"):
-        return None
-    file_full_path = generate_full_path(current_dir, file_stem, extension)
-    with Image.open(file_full_path) as img:
-        try:
-            img_thumb = img.copy()
-        except OSError:
-            return None
-        # set any rotation info
-        img_thumb = ImageOps.exif_transpose(img)
-        # transform into a thumbnail
-        img_thumb.thumbnail((thumbnail_size, thumbnail_size), Image.Resampling.LANCZOS)
-        image_thumb_full_path = generate_full_path(
-            current_dir, f"{file_stem}.{thumbnail_size}", extension
-        )
-        # avoid 'cannot write mode RGBA/LA/P as JPEG' error
-        if mimetype in ("image/jpeg",) and img_thumb.mode in ("RGBA", "LA", "P"):
-            img_thumb = img_thumb.convert("RGB")
-        # save (exif will be stripped)
-        img_thumb.save(image_thumb_full_path)
-        return generate_relative_path(
-            current_dir_id_str,
-            f"{file_stem}.{thumbnail_size}",
-            extension,
-        )
+) -> str:
+    """Generate a thumbnail of the (already decoded) image, and save it next
+    to the image file.
+
+    :return: the relative path of the thumbnail
+    """
+    # set any rotation info (returns a copy: the image is not modified)
+    img_thumb = ImageOps.exif_transpose(img)
+    # transform into a thumbnail
+    img_thumb.thumbnail((thumbnail_size, thumbnail_size), Image.Resampling.LANCZOS)
+    image_thumb_full_path = generate_full_path(
+        current_dir, f"{file_stem}.{thumbnail_size}", extension
+    )
+    # avoid 'cannot write mode RGBA/LA/P as JPEG' error
+    if mimetype in ("image/jpeg",) and img_thumb.mode in ("RGBA", "LA", "P"):
+        img_thumb = img_thumb.convert("RGB")
+    # save (exif will be stripped)
+    img_thumb.save(image_thumb_full_path)
+    return generate_relative_path(
+        current_dir_id_str,
+        f"{file_stem}.{thumbnail_size}",
+        extension,
+    )
 
 
-def store_file(
+def store_image(
+    img: Image.Image,
     file: InMemoryUploadedFile | TemporaryUploadedFile,
-) -> tuple[str, str, str | None]:
+) -> tuple[str, str, str]:
     """
     Create a file in the images directory with a random name and the
-    correct extension (detected from the image content).
+    correct extension (detected from the image content), and its thumbnail.
     Images in a format not displayed by all browsers (HEIC, AVIF) are
     converted to WebP.
 
-    :param file: the file to save
+    :param img: the uploaded image, already decoded (see open_image)
+    :param file: the uploaded file (stored as is if not converted)
     :return: the file path, the mimetype and the thumbnail path
-    :raises ValueError: if the file is not a valid image of an allowed format
     """
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    with open_image(file) as img:
-        convert_to_webp = (
-            img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
-        )
-        extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
-            "WEBP" if convert_to_webp else str(img.format)
-        ]
-        # We store the images in directories containing up to 1000 images
-        # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
-        # This is used to prevent the base image directory from containing too many files  # noqa
-        current_dir = select_proof_image_dir(settings.IMAGES_DIR)
-        current_dir.mkdir(exist_ok=True, parents=True)
-        file_full_path = generate_full_path(current_dir, file_stem, extension)
-        if convert_to_webp:
-            save_image_as_webp(img, file_full_path)
-        else:
-            # write the content of the file to the new file
-            with file_full_path.open("wb") as f:
-                f.write(file.file.read())
+    convert_to_webp = img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
+    extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
+        "WEBP" if convert_to_webp else str(img.format)
+    ]
+    # We store the images in directories containing up to 1000 images
+    # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
+    # This is used to prevent the base image directory from containing too many files  # noqa
+    current_dir = select_proof_image_dir(settings.IMAGES_DIR)
+    current_dir.mkdir(exist_ok=True, parents=True)
+    file_full_path = generate_full_path(current_dir, file_stem, extension)
+    if convert_to_webp:
+        img = save_image_as_webp(img, file_full_path)
+    else:
+        # write the content of the file to the new file
+        with file_full_path.open("wb") as f:
+            f.write(file.read())
+        file.seek(0)
     # create a thumbnail
     image_thumb_path = generate_thumbnail(
-        current_dir, current_dir.name, file_stem, extension, mimetype
+        img, current_dir, current_dir.name, file_stem, extension, mimetype
     )
     # Build file_path
     file_path = generate_relative_path(current_dir.name, file_stem, extension)
     return (file_path, mimetype, image_thumb_path)
+
+
+def delete_stored_image(file_path: str, image_thumb_path: str | None) -> None:
+    """Remove the image file & its thumbnail (relative paths)."""
+    (settings.IMAGES_DIR / file_path).unlink(missing_ok=True)
+    if image_thumb_path:
+        (settings.IMAGES_DIR / image_thumb_path).unlink(missing_ok=True)
 
 
 def save_anonymized_receipt(

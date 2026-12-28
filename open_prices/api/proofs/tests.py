@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import DatabaseError
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
@@ -675,6 +676,82 @@ class ProofUploadApiTest(TestCase):
                 self.assertTrue(response.data["file_path"].endswith(extension))
                 self.assertEqual(response.data["mimetype"], mimetype)
                 self.assertTrue(response.data["image_thumb_path"].endswith(extension))
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_image_too_large(self):
+        # PNG declaring 20000x10000 pixels (200 MP) in its header: refused
+        # before being decoded
+        png_fp = BytesIO()
+        Image.new("RGB", (1, 1)).save(png_fp, format="PNG")
+        png_content = bytearray(png_fp.getvalue())
+        # IHDR chunk: length (4) + type (4) + width (4) + height (4)... + CRC
+        png_content[16:24] = struct.pack(">II", 20000, 10000)
+        png_content[29:33] = struct.pack(">I", zlib.crc32(bytes(png_content[12:29])))
+        for name, file_content, max_megapixels in [
+            # above Pillow's own limit (DecompressionBombError)
+            ("200 MP", bytes(png_content), proof_constants.IMAGE_MAX_MEGAPIXELS),
+            # above our limit
+            ("100x100 pixels, max 0.005 MP", create_fake_image().read(), 0.005),
+        ]:
+            with self.subTest(name):
+                with patch.object(
+                    proof_constants, "IMAGE_MAX_MEGAPIXELS", max_megapixels
+                ):
+                    response = self.client.post(
+                        self.url,
+                        {
+                            **self.data,
+                            "file": SimpleUploadedFile(
+                                "proof.png", file_content, content_type="image/png"
+                            ),
+                        },
+                    )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("Image too large", response.data["file"][0])
+        self.assertEqual(Proof.objects.count(), 0)
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_invalid_no_file_stored(self):
+        # the image is only stored once the proof is valid
+        for name, data, headers in [
+            ("invalid field", {**self.data, "type": "UNKNOWN"}, {}),
+            (
+                "wrong token",
+                self.data,
+                {"Authorization": f"Bearer {self.user_session.token}X"},
+            ),
+        ]:
+            with self.subTest(name):
+                response = self.client.post(
+                    self.url,
+                    {**data, "file": create_fake_image(color="purple")},
+                    headers=headers,
+                )
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(Proof.objects.count(), 0)
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_save_error_no_file_stored(self):
+        # the stored image & its thumbnail are removed if the proof can't be saved
+        with patch(
+            "open_prices.api.proofs.views.ProofCreateSerializer.save",
+            side_effect=DatabaseError("save failed"),
+        ):
+            with self.assertRaises(DatabaseError):
+                self.client.post(
+                    self.url,
+                    {**self.data, "file": create_fake_image(color="orange")},
+                )
+        self.assertEqual(Proof.objects.count(), 0)
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_converted_to_webp(self):
