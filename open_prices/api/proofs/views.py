@@ -200,7 +200,9 @@ def _create_proof_from_image(
         save_kwargs["ready_for_price_tag_validation"] = False
     # save
     try:
-        proof = serializer.save(**save_kwargs)
+        # rolled back if a post_save signal fails: no proof without its files
+        with transaction.atomic():
+            proof = serializer.save(**save_kwargs)
     except Exception:
         # no orphan files
         delete_stored_image(file_path, image_thumb_path)

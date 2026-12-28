@@ -775,6 +775,22 @@ class ProofUploadApiTest(TestCase):
         )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_post_save_error_no_proof_nor_file_stored(self):
+        # error once the proof is inserted (post_save signals): rolled back
+        with patch("open_prices.proofs.models.User") as mock_user:
+            mock_user.objects.filter.side_effect = DatabaseError("update failed")
+            with self.assertRaises(DatabaseError):
+                self.client.post(
+                    self.url,
+                    {**self.data, "file": create_fake_image(color="orange")},
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                )
+        self.assertEqual(Proof.objects.count(), 0)
+        self.assertEqual(
+            [path for path in settings.IMAGES_DIR.rglob("*") if path.is_file()], []
+        )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_converted_to_webp(self):
         # HEIC & AVIF: not displayed by all browsers, converted to WebP
         # (rotated according to the EXIF orientation, without the EXIF data)
