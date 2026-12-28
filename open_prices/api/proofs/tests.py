@@ -678,6 +678,27 @@ class ProofUploadApiTest(TestCase):
                 self.assertTrue(response.data["image_thumb_path"].endswith(extension))
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_stored_as_is(self):
+        # JPEG, PNG & WebP: the stored file is the uploaded one
+        for image_format, extension in [
+            ("JPEG", ".jpg"),
+            ("PNG", ".png"),
+            ("WEBP", ".webp"),
+        ]:
+            with self.subTest(image_format=image_format):
+                fp = BytesIO()
+                Image.new("RGB", (100, 100), color="red").save(fp, format=image_format)
+                file_content = fp.getvalue()
+                response = self.client.post(
+                    self.url,
+                    {**self.data, "file": SimpleUploadedFile("proof", file_content)},
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.data["file_path"].endswith(extension))
+                stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
+                self.assertEqual(stored_file_path.read_bytes(), file_content)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_image_too_large(self):
         # PNG declaring 20000x10000 pixels (200 MP) in its header: refused
         # before being decoded

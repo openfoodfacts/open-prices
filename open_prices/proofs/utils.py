@@ -218,9 +218,10 @@ def store_image(
         img = save_image_as_webp(img, file_full_path)
     else:
         # write the content of the file to the new file
+        # (from its start: it may have already been read, ex: to compute its hash)
+        file.seek(0)
         with file_full_path.open("wb") as f:
             f.write(file.read())
-        file.seek(0)
     # create a thumbnail
     image_thumb_path = generate_thumbnail(
         img, current_dir, current_dir.name, file_stem, extension, mimetype
