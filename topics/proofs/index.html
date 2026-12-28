@@ -1581,7 +1581,11 @@
 <ul>
 <li><code>POST /api/v1/proofs/upload</code> (and <code>POST /api/v1/proofs/drafts/upload</code> for draft receipts)</li>
 <li>anonymous uploads are allowed (except drafts)</li>
+<li>limits:<ul>
 <li>max request size: 50 MB</li>
+<li>max image size: 120 megapixels (ex: 12000 × 10000 pixels), checked before decoding the image (a small file can decode into a huge image)</li>
+</ul>
+</li>
 </ul>
 <h2 id="what-the-clients-send">What the clients send</h2>
 <ul>
@@ -1628,6 +1632,7 @@
 </ul>
 <h2 id="storage">Storage</h2>
 <ul>
+<li>the file is only stored once the proof is valid (fields, authentication, not a duplicate)</li>
 <li>files are stored with a random name (not guessable), in directories of 1000 files, and served from <code>/img</code> (ex: <code>/img/0042/dWQ5Hjm1H6.webp</code>)</li>
 <li>a 400px thumbnail is generated (without EXIF data)</li>
 </ul>
