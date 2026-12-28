@@ -26,6 +26,7 @@ theme:
         icon: material/brightness-4
         name: Switch to light mode
 markdown_extensions:
+  - admonition
   - footnotes
   - mdx_truly_sane_lists
   - pymdownx.highlight
@@ -46,6 +47,7 @@ nav:
   - Topics:
     - Home: topics/README.md
     - Core: topics/core.md
+    - Proofs: topics/proofs.md
     - Open Food Facts (Product data): topics/open-food-facts-product-data.md
     - OpenStreetMap (Location data): topics/openstreetmap-location-data.md
     - Data quality:

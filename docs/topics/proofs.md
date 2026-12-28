@@ -1,0 +1,46 @@
+# Proofs: upload & image files
+
+A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs are images, uploaded by the web app, the mobile app or API clients.
+
+!!! info "Coming soon"
+
+    - PDF upload (converted to a WebP image): [#513](https://github.com/openfoodfacts/open-prices/issues/513)
+    - conversion of every uploaded image to WebP in the backend: [#577](https://github.com/openfoodfacts/open-prices/issues/577)
+
+## Upload
+
+- `POST /api/v1/proofs/upload` (and `POST /api/v1/proofs/drafts/upload` for draft receipts)
+- anonymous uploads are allowed (except drafts)
+- max request size: 50 MB
+
+## What the clients send
+
+- Web app: images are compressed & converted to WebP in the browser before the upload (quality 0.8, full resolution, EXIF data not kept). HEIC images can't be converted outside Safari: see [open-prices-frontend#1346](https://github.com/openfoodfacts/open-prices-frontend/issues/1346)
+- Mobile app: images are cropped/rotated in the app, then re-encoded to JPEG
+- Other API clients: the file is stored as sent (if in an accepted format)
+
+## Accepted formats
+
+The format is detected from the file content: the file name and the content type sent by the client are ignored. Anything else returns a `400`.
+
+| Format | Stored as |
+| --- | --- |
+| JPEG (incl. MPO) | as is (`.jpg`) |
+| PNG | as is (`.png`) |
+| WebP | as is (`.webp`) |
+| HEIC/HEIF | converted to WebP |
+| AVIF | converted to WebP |
+
+HEIC/HEIF and AVIF images are not displayed by all browsers, so they are converted to WebP:
+
+- the image is rotated according to its EXIF orientation
+- its metadata (EXIF, XMP: GPS position, date...) is not kept, only the color profile
+
+## Storage
+
+- files are stored with a random name (not guessable), in directories of 1000 files, and served from `/img` (ex: `/img/0042/dWQ5Hjm1H6.webp`)
+- a 400px thumbnail is generated (without EXIF data)
+
+## Duplicates
+
+The MD5 hash of the uploaded file is stored in `image_md5_hash`. If the same user uploads the same file again, with the same type, location and date, the existing proof is returned (with `"detail": "duplicate"`) instead of creating a new one.

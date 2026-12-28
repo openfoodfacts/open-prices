@@ -3,6 +3,7 @@
 Deep dives into specific technical areas of Open Prices.
 
 - [Core](core.md)
+- [Proofs](proofs.md)
 - [Open Food Facts (Product data)](open-food-facts-product-data.md)
 - [OpenStreetMap (Location data)](openstreetmap-location-data.md)
 - [Data quality](data-quality.md)
