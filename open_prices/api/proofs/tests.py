@@ -1018,6 +1018,34 @@ class ProofUploadApiTest(TestCase):
             self.assertLess(center, 50)
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_pdf_pages_order(self):
+        # each page is rendered, in order: red, green, then blue
+        pdf = pdfium.PdfDocument.new()
+        for color in [b"1 0 0", b"0 1 0", b"0 0 1"]:
+            page_pdf = pdfium.PdfDocument(
+                create_fake_pdf_with_content(color + b" rg 0 0 100 100 re f")
+            )
+            pdf.import_pages(page_pdf)
+            page_pdf.close()
+        fp = BytesIO()
+        pdf.save(fp)
+        pdf.close()
+        response = self.client.post(
+            self.url,
+            {**self.data, "file": SimpleUploadedFile("proof.pdf", fp.getvalue())},
+        )
+        self.assertEqual(response.status_code, 201)
+        with Image.open(settings.IMAGES_DIR / response.data["file_path"]) as image:
+            page_height = image.height // 3
+            for index, channel in enumerate(["red", "green", "blue"]):
+                with self.subTest(page=index + 1):
+                    pixel = image.convert("RGB").getpixel(
+                        (image.width // 2, page_height * index + page_height // 2)
+                    )
+                    self.assertEqual(pixel.index(max(pixel)), index, channel)
+                    self.assertGreater(max(pixel), 200)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_pdf_detected_from_content(self):
         jpeg_fp = BytesIO()
         Image.new("RGB", (100, 100), color="red").save(jpeg_fp, format="JPEG")
