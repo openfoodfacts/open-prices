@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.127.0](https://github.com/openfoodfacts/open-prices/compare/v1.126.1...v1.127.0) (2026-12-29)
+
+
+### Features
+
+* **Proofs:** API: upload: accept HEIC/HEIF & AVIF images, converted to WebP ([#1810](https://github.com/openfoodfacts/open-prices/issues/1810)) ([a39177a](https://github.com/openfoodfacts/open-prices/commit/a39177abefb026d9e7364ac08ed9f30beb77058d))
+* **Proofs:** API: upload: accept PDFs, converted to a single WebP image ([#1819](https://github.com/openfoodfacts/open-prices/issues/1819)) ([474d6a8](https://github.com/openfoodfacts/open-prices/commit/474d6a8bceb21e71834786e621e7c91babfa9fee))
+
+
+### Bug Fixes
+
+* **Products:** API: off-update: only forward the product fields of the web app form ([#1811](https://github.com/openfoodfacts/open-prices/issues/1811)) ([42710c8](https://github.com/openfoodfacts/open-prices/commit/42710c801e2e996907e5a4f23cd45d369c54cd32))
+* **Proofs:** API: upload: limit the image size, and only store the file once the proof is valid ([#1818](https://github.com/openfoodfacts/open-prices/issues/1818)) ([5d16dbf](https://github.com/openfoodfacts/open-prices/commit/5d16dbfb64aa8bb83028d6a6d2200185a2ae9074))
+
+
+### Documentation
+
+* **AI:** add simplified overview diagrams to proof prediction flow ([#1820](https://github.com/openfoodfacts/open-prices/issues/1820)) ([3e5e3a6](https://github.com/openfoodfacts/open-prices/commit/3e5e3a66023218c6542b01a50bb0fc3ea9a52de0))
+* **Proofs:** new page about proof upload & image files (formats, conversions, storage, duplicates) ([#1815](https://github.com/openfoodfacts/open-prices/issues/1815)) ([7c78783](https://github.com/openfoodfacts/open-prices/commit/7c78783f8d997c597867d2e79c6c7a765397a22f))
+
 ## [1.126.1](https://github.com/openfoodfacts/open-prices/compare/v1.126.0...v1.126.1) (2026-12-26)
 
 
