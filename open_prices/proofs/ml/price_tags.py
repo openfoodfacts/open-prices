@@ -353,7 +353,9 @@ def extract_from_price_tag(
             contents=[
                 EXTRACT_PRICE_TAG_PROMPT,
                 genai.types.Part.from_bytes(
-                    data=convert_image(image, format="webp", quality=80),
+                    # lossless: the text of a price tag is small, and the proof
+                    # image was already compressed
+                    data=convert_image(image, format="webp", lossless=True),
                     mime_type="image/webp",
                 ),
             ],
