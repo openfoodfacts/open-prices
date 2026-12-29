@@ -51,6 +51,17 @@ OFF_CREATE_FIELDS = [
     "unique_scans_n",
 ]
 OFF_UPDATE_FIELDS = OFF_CREATE_FIELDS + ["source", "source_last_synced"]
+# Product fields that users can write to Product Opener via the Open Prices account
+# (off-update endpoint): the fields of the web app "add product" form
+OFF_PRODUCT_WRITE_FIELDS = [
+    "product_name",
+    "brands",
+    "quantity",
+    "categories",
+    "stores",
+    "countries",
+    "lang",
+]
 # OFF fields renamed in the recent product schemas (API v3.1+ & JSONL exports)
 # {off_field: product_field}
 OFF_RENAMED_FIELDS = {
@@ -611,8 +622,8 @@ def create_or_update_product_in_off(
     owner: str = None,
     update_params: dict = None,
 ) -> JSONType | None:
-    if update_params is None:
-        update_params = {}
+    # copy: the countries are converted below
+    update_params = dict(update_params or {})
     client = API(
         username=settings.OFF_DEFAULT_USER,
         password=settings.OFF_DEFAULT_PASSWORD,
@@ -634,7 +645,8 @@ def create_or_update_product_in_off(
         comment = f"[Open Prices, user: {owner}]"
     else:
         comment = "[Open Prices]"
-    return client.product.update({"code": code, "comment": comment, **update_params})
+    # code & comment last: they can't be overridden by the update_params
+    return client.product.update({**update_params, "code": code, "comment": comment})
 
 
 def upload_product_image_in_off(

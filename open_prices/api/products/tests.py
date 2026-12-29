@@ -301,10 +301,71 @@ class ProductOffCreateOrUpdateApiTest(TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("product_language_code", response.data)
 
-    def test_product_off_create_or_update_invalid_payload(self):
+    @patch("open_prices.common.openfoodfacts.API")
+    def test_product_off_create_or_update_allowed_fields(self, mock_api):
+        mock_update = mock_api.return_value.product.update
+        mock_update.return_value = {"status": 1}
+        response = self.client.patch(
+            self.url,
+            {
+                "update_params": {
+                    "product_name": "Test product",
+                    "brands": "Brand A,Brand B",
+                    "quantity": "500 g",
+                    "categories": "en:pastas",
+                    "stores": None,  # null: not sent
+                    "countries": "fr,be",
+                    "lang": "fr",
+                }
+            },
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        mock_update.assert_called_once_with(
+            {
+                "product_name": "Test product",
+                "brands": "Brand A,Brand B",
+                "quantity": "500 g",
+                "categories": "en:pastas",
+                "countries": "en:france,en:belgium",
+                "lang": "fr",
+                "code": self.product.code,
+                "comment": f"[Open Prices, user: {self.user_session.user.user_id}]",
+            }
+        )
+
+    @patch("open_prices.common.openfoodfacts.API")
+    def test_product_off_create_or_update_unknown_field(self, mock_api):
+        # a JSON-serializable result: a MagicMock would be serialized endlessly
+        # by DRF if the request ever reached the OFF client
+        mock_api.return_value.product.update.return_value = {"status": 1}
+        for update_params in [
+            {"code": "3017620422003"},
+            {"comment": "not me"},
+            {"product_name": "ok", "ingredients_text_fr": "eau"},
+            {"product_code": "8001505005707", "flavor": "off"},
+        ]:
+            with self.subTest(update_params=update_params):
+                response = self.client.patch(
+                    self.url,
+                    {"update_params": update_params},
+                    headers={"Authorization": f"Bearer {self.user_session.token}"},
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("update_params", response.data)
+        mock_api.return_value.product.update.assert_not_called()
+
+    @patch("open_prices.common.openfoodfacts.API")
+    def test_product_off_create_or_update_invalid_payload(self, mock_api):
+        # never call OFF, and keep a JSON-serializable result (not a MagicMock)
+        mock_api.return_value.product.update.return_value = {"status": 1}
         for data, field in [
             ({"flavor": "unknown"}, "flavor"),
             ({"update_params": "unknown"}, "update_params"),
+            ({"update_params": {"brands": ["Brand A", "Brand B"]}}, "update_params"),
+            ({"update_params": {"quantity": {"value": 500}}}, "update_params"),
         ]:
             with self.subTest(data=data):
                 response = self.client.patch(
@@ -315,6 +376,7 @@ class ProductOffCreateOrUpdateApiTest(TestCase):
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(field, response.data)
+        mock_api.return_value.product.update.assert_not_called()
 
 
 class ProductOffUploadImageApiTest(TestCase):
