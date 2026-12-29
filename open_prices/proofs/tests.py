@@ -96,6 +96,7 @@ from open_prices.proofs.utils import (
     convert_image,
     crop_image,
     generate_image_thumbnail_cv2,
+    is_webp_file_without_rotation,
     match_category_price_tag_with_category_price,
     match_product_price_tag_with_product_price,
     match_proof_price_tags_with_prices,
@@ -2415,7 +2416,7 @@ class ExtractFromReceiptTest(TestCase):
                     get_receipt_image_media_resolution(image), media_resolution
                 )
 
-    def extract(self, image):
+    def extract(self, image, image_path=None):
         with unittest.mock.patch(
             "open_prices.proofs.ml.receipts.genai.Client"
         ) as mock_client_class:
@@ -2423,7 +2424,7 @@ class ExtractFromReceiptTest(TestCase):
             mock_client.models.generate_content.return_value.text = json.dumps(
                 {"store_name": "Monoprix", "item_count": 12, "items": []}
             )
-            data = extract_from_receipt(image)
+            data = extract_from_receipt(image, image_path)
         call_kwargs = mock_client.models.generate_content.call_args.kwargs
         prompt, image_part = call_kwargs["contents"]
         self.assertIn("null", prompt)
@@ -2477,6 +2478,46 @@ class ExtractFromReceiptTest(TestCase):
                     )
                 )
 
+    def test_extract_from_receipt_stored_file(self):
+        rng = np.random.default_rng(0)
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            for file_name, size, pillow_kwargs, sent_as_is in [
+                # WebP, small enough: the file is sent as is
+                ("small.webp", (200, 300), {}, True),
+                ("max.webp", (RECEIPT_IMAGE_MAX_SIZE, 100), {}, True),
+                # to resize
+                ("large.webp", (RECEIPT_IMAGE_MAX_SIZE + 1, 100), {}, False),
+                # to rotate (EXIF orientation)
+                ("rotated.webp", (200, 300), {"exif": self.exif_rotated()}, False),
+                # other formats
+                ("small.jpg", (200, 300), {}, False),
+                ("small.png", (200, 300), {}, False),
+            ]:
+                with self.subTest(file_name=file_name):
+                    image_path = Path(tmpdirname) / file_name
+                    Image.fromarray(
+                        rng.integers(0, 256, size=(*size, 3), dtype=np.uint8)
+                    ).save(image_path, **pillow_kwargs)
+                    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+                    data, image_part, sent_image = self.extract(image, image_path)
+                    self.assertEqual(
+                        image_part.inline_data.data == image_path.read_bytes(),
+                        sent_as_is,
+                    )
+                    # in all cases: same pixels as the stored image (resized)
+                    self.assertTrue(
+                        np.array_equal(
+                            sent_image,
+                            generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE),
+                        )
+                    )
+
+    @staticmethod
+    def exif_rotated():
+        exif = Image.Exif()
+        exif[0x0112] = 6  # Orientation
+        return exif
+
 
 class RunAndSaveReceiptExtractionPredictionTest(TestCase):
     def setUp(self):
@@ -2492,6 +2533,26 @@ class RunAndSaveReceiptExtractionPredictionTest(TestCase):
                 self.image, proof, **kwargs
             )
         return proof_prediction, mock_extract_from_receipt
+
+    def test_image_path(self):
+        # image given: no file to send as is
+        proof_prediction, mock_extract_from_receipt = self.run_extraction(self.proof)
+        mock_extract_from_receipt.assert_called_once_with(self.image, None)
+        # image read from the proof file: its path is given too
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            with self.settings(IMAGES_DIR=Path(tmpdirname)):
+                proof = ProofFactory(
+                    type=proof_constants.TYPE_RECEIPT, file_path="1.webp"
+                )
+                cv2.imwrite(proof.file_path_full, self.image)
+                with unittest.mock.patch(
+                    "open_prices.proofs.ml.receipts.extract_from_receipt",
+                    return_value={"store_name": "Monoprix", "items": []},
+                ) as mock_extract_from_receipt:
+                    run_and_save_receipt_extraction_prediction(None, proof)
+                image, image_path = mock_extract_from_receipt.call_args.args
+                self.assertEqual(image.shape, self.image.shape)
+                self.assertEqual(image_path, proof.file_path_full)
 
     def test_not_a_receipt(self):
         proof = ProofFactory(type=proof_constants.TYPE_PRICE_TAG)
@@ -3279,6 +3340,40 @@ class ConvertImageTest(TestCase):
     def test_convert_image_lossless_jpeg(self):
         with self.assertRaises(ValueError):
             convert_image(self.image, format="jpeg", lossless=True)
+
+    def test_is_webp_file_without_rotation(self):
+        image = Image.fromarray(self.image)
+        exif_rotated = Image.Exif()
+        exif_rotated[0x0112] = 6  # Orientation
+        exif_not_rotated = Image.Exif()
+        exif_not_rotated[0x0112] = 1
+        with tempfile.TemporaryDirectory() as tmpdirname:
+            for file_name, pillow_kwargs, expected in [
+                ("image.webp", {}, True),
+                ("not_rotated.webp", {"exif": exif_not_rotated}, True),
+                ("rotated.webp", {"exif": exif_rotated}, False),
+                (
+                    "animated.webp",
+                    {"save_all": True, "append_images": [image.rotate(90)]},
+                    False,
+                ),
+                ("image.jpg", {}, False),
+                ("image.png", {}, False),
+            ]:
+                with self.subTest(file_name=file_name):
+                    image_path = Path(tmpdirname) / file_name
+                    image.save(image_path, **pillow_kwargs)
+                    self.assertEqual(
+                        is_webp_file_without_rotation(image_path), expected
+                    )
+            # a JPEG named .webp, not an image, missing file
+            image.save(Path(tmpdirname) / "jpeg.webp", format="JPEG")
+            (Path(tmpdirname) / "text.webp").write_text("test")
+            for file_name in ["jpeg.webp", "text.webp", "missing.webp"]:
+                with self.subTest(file_name=file_name):
+                    self.assertFalse(
+                        is_webp_file_without_rotation(Path(tmpdirname) / file_name)
+                    )
 
 
 class TestSaveAnonymizedReceipt(unittest.TestCase):

@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -21,6 +22,7 @@ from open_prices.proofs.models import Proof, ProofPrediction, ReceiptItem
 from open_prices.proofs.utils import (
     convert_image,
     generate_image_thumbnail_cv2,
+    is_webp_file_without_rotation,
     open_proof_image_cv2,
 )
 
@@ -245,14 +247,43 @@ def get_receipt_image_media_resolution(
     return None
 
 
-def extract_from_receipt(image: np.ndarray) -> JSONType | None:
+def get_receipt_image_bytes(
+    image: np.ndarray, image_path: str | Path | None = None
+) -> bytes:
+    """Return the (WebP) image to send to the model, without compressing it
+    again (the text of a receipt is small: each lossy compression blurs it).
+
+    - the stored file as is, if it is a WebP image that doesn't need to be
+      resized (nor rotated)
+    - otherwise the image, resized if needed, in lossless WebP
+
+    :param image: the image, as a numpy array
+    :param image_path: the path of the file the image was read from (if any)
+    """
+    if (
+        image_path
+        and max(image.shape[:2]) <= RECEIPT_IMAGE_MAX_SIZE
+        and is_webp_file_without_rotation(image_path)
+    ):
+        return Path(image_path).read_bytes()
+    image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
+    return convert_image(image, format="webp", lossless=True)
+
+
+def extract_from_receipt(
+    image: np.ndarray, image_path: str | Path | None = None
+) -> JSONType | None:
     """Extract receipt information from an image.
 
     The media resolution used is added to the extracted data
     (`image_media_resolution`).
+
+    :param image: the image, as a numpy array
+    :param image_path: the path of the file the image was read from (if any):
+        see get_receipt_image_bytes
     """
     media_resolution = get_receipt_image_media_resolution(image)
-    image = generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE)
+    image_bytes = get_receipt_image_bytes(image, image_path)
     prompt = "Extract all relevant information, use null for unknown values."
     with genai.Client(
         credentials=common_google.get_google_credentials(),
@@ -264,9 +295,7 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
                 prompt,
                 genai.types.Part(
                     inline_data=genai.types.Blob(
-                        # lossless: the text of a receipt is small, and the
-                        # proof image was already compressed
-                        data=convert_image(image, format="webp", lossless=True),
+                        data=image_bytes,
                         mime_type="image/webp",
                     ),
                     media_resolution=(
@@ -498,12 +527,14 @@ def run_and_save_receipt_extraction_prediction(
             )
             return None
 
+    image_path = None
     if image is None:
         image = open_proof_image_cv2(proof)
         if image is None:
             return None
+        image_path = proof.file_path_full
     # prediction may be None if the model failed to extract
-    prediction = extract_from_receipt(image) or {}
+    prediction = extract_from_receipt(image, image_path) or {}
     if prediction:
         prediction["schema_version"] = RECEIPT_SCHEMA_VERSION
         # suggest locations, using the extracted store details

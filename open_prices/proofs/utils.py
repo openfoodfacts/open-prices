@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from django.conf import settings
 from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageOps, UnidentifiedImageError
 from pillow_heif import register_heif_opener
 
 from open_prices.common import utils
@@ -684,6 +684,20 @@ def generate_image_thumbnail_cv2(
             image, (new_width, new_height), interpolation=cv2.INTER_LANCZOS4
         )
     return image
+
+
+def is_webp_file_without_rotation(image_path: str | Path) -> bool:
+    """Whether the file is a (still) WebP image, displayed as stored (no EXIF
+    rotation to apply): it can be sent as is to a model.
+    """
+    try:
+        with Image.open(image_path, formats=["WEBP"]) as img:
+            return (
+                not getattr(img, "is_animated", False)
+                and img.getexif().get(ExifTags.Base.Orientation, 1) == 1
+            )
+    except (OSError, SyntaxError, ValueError):
+        return False
 
 
 def convert_image(
