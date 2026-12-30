@@ -3722,12 +3722,11 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
             with Image.open(self.images_dir / proof.image_thumb_path) as img_thumb:
                 self.assertEqual(img_thumb.format, "WEBP")
                 self.assertEqual(max(img_thumb.size), settings.THUMBNAIL_SIZE)
-        # a history entry per proof, with the old path
+        # a history entry per proof
         self.assertEqual(Proof.history.count(), history_count + 2)
         history = proof_jpeg.history.first()
         self.assertEqual(
-            history.history_change_reason,
-            "convert_proof_images_to_webp command (was 0001/abcdefghij.jpg)",
+            history.history_change_reason, "convert_proof_images_to_webp command"
         )
         self.assertEqual(history.file_path, "0001/abcdefghij.webp")
         self.assertEqual(history.mimetype, "image/webp")

@@ -83,8 +83,7 @@ def convert_proof_image_to_webp(
                 WEBP_MIMETYPE,
             )
         # no signals (ML models...) & 'updated' unchanged, but a history
-        # entry: the only trace of the old file (in the change reason:
-        # older proofs have no previous history entry).
+        # entry (the previous one holds the old path & mimetype).
         # Only if the image didn't change in the meantime (row locked)
         with transaction.atomic():
             proof = (
@@ -101,7 +100,7 @@ def convert_proof_image_to_webp(
                 [proof],
                 Proof,
                 ["file_path", "image_thumb_path", "mimetype"],
-                default_change_reason=f"{CHANGE_REASON} (was {file_path})"[:100],
+                default_change_reason=CHANGE_REASON,
                 manager=Proof.all_objects,
             )
     except BaseException as e:
@@ -130,7 +129,7 @@ class Command(BaseCommand):
     Convert the images of the existing proofs (JPEG, PNG) to WebP, like the
     new uploads: smaller files, without their metadata (EXIF, XMP).
     The thumbnails are generated again. The old files are deleted (their
-    path is kept in the history of the proof, in the change reason).
+    path is kept in the history of the proof).
     Can be stopped & run again: only the remaining proofs are converted.
     """
 
