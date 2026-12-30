@@ -4,6 +4,7 @@ import json
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
+import jwt
 import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -16,6 +17,7 @@ from rest_framework.test import APIRequestFactory
 from open_prices.common import history
 from open_prices.common import openfoodfacts as common_openfoodfacts
 from open_prices.common.authentication import (
+    decode_keycloak_token,
     get_token_from_cookie,
     get_token_from_header,
     has_token_from_cookie_or_header,
@@ -113,6 +115,32 @@ class AuthenticationTest(TestCase):
             self.url, headers={"Authorization": "Bearer Test"}
         )
         self.assertTrue(has_token_from_cookie_or_header(request))
+
+    def test_decode_keycloak_token_handles_jwt_errors(self):
+        oidc_config = {
+            "id_token_signing_alg_values_supported": ["RS256"],
+            "issuer": "https://auth.example.com",
+            "jwks_uri": "https://auth.example.com/certs",
+        }
+        for jwt_error in [
+            jwt.ExpiredSignatureError("expired"),
+            jwt.InvalidSignatureError("bad sig"),
+            jwt.InvalidAudienceError("bad aud"),
+            jwt.InvalidIssuerError("bad iss"),
+        ]:
+            with (
+                self.subTest(jwt_error=type(jwt_error).__name__),
+                patch(
+                    "open_prices.common.authentication.cache.get",
+                    return_value=oidc_config,
+                ),
+                patch("open_prices.common.authentication.jwt.PyJWKClient"),
+                patch(
+                    "open_prices.common.authentication.jwt.decode",
+                    side_effect=jwt_error,
+                ),
+            ):
+                self.assertIsNone(decode_keycloak_token("fake.jwt.token"))
 
 
 class OpenFoodFactsTest(TestCase):
