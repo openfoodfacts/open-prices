@@ -33,7 +33,7 @@ dependencies = [
   "pypdfium2==5.16.1",
   "requests>=2.33.0,<3.0.0",
   "sentry-sdk[django]>=2.43.0,<2.44.0",
-  "typer>=0.20.0,<0.21.0",
+  "typer>=0.20.0,<0.31.0",
 ]
 
 [dependency-groups]
