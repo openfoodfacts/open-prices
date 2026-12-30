@@ -8,7 +8,7 @@ import sys
 import warnings
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 import cv2
 import numpy as np
@@ -135,6 +135,37 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> Image.Image:
     return image
 
 
+def is_clean_webp(file: BinaryIO, file_size: int) -> bool:
+    """Check that the file is a WebP image that can be stored as is: only
+    made of image data (and a color profile). So without metadata (EXIF, XMP:
+    GPS position...), animation, unknown data, or data after the image.
+
+    Only the headers of the chunks are read. See the WebP container format:
+    https://developers.google.com/speed/webp/docs/riff_container
+    """
+    file.seek(0)
+    header = file.read(12)
+    if len(header) < 12 or header[:4] != b"RIFF" or header[8:] != b"WEBP":
+        return False
+    # the size in the header doesn't include its first 8 bytes
+    end = 8 + int.from_bytes(header[4:8], "little")
+    if end != file_size:
+        return False
+    position = 12
+    while position < end:
+        file.seek(position)
+        chunk_header = file.read(8)
+        if (
+            len(chunk_header) < 8
+            or chunk_header[:4] not in proof_constants.IMAGE_WEBP_CLEAN_CHUNK_LIST
+        ):
+            return False
+        chunk_size = int.from_bytes(chunk_header[4:], "little")
+        # chunks are padded to an even size
+        position += 8 + chunk_size + chunk_size % 2
+    return position == end
+
+
 def open_pdf_as_image(
     file: InMemoryUploadedFile | TemporaryUploadedFile,
 ) -> Image.Image:
@@ -254,8 +285,10 @@ def store_image(
     """
     Create a file in the images directory with a random name and the
     correct extension (detected from the image content), and its thumbnail.
-    All the images are stored in WebP: the other formats (JPEG, PNG, HEIC,
-    AVIF) and rendered PDFs are converted (see save_image_as_webp).
+    All the images are stored in WebP, without metadata: the other formats
+    (JPEG, PNG, HEIC, AVIF), rendered PDFs and the WebP files with something
+    else than the image (see is_clean_webp) are converted (see
+    save_image_as_webp).
 
     :param img: the uploaded image, already decoded (see open_image)
     :param file: the uploaded file (stored as is if not converted)
@@ -265,7 +298,10 @@ def store_image(
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
     # rendered PDFs (PPM) are also converted
-    convert_to_webp = img.format not in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
+    convert_to_webp = (
+        img.format not in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
+        or not is_clean_webp(file, file.size)
+    )
     extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
         "WEBP" if convert_to_webp else str(img.format)
     ]

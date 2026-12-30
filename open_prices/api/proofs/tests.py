@@ -29,6 +29,7 @@ from open_prices.prices import constants as price_constants
 from open_prices.prices.factories import PriceFactory
 from open_prices.prices.models import Price
 from open_prices.proofs import constants as proof_constants
+from open_prices.proofs import utils as proof_utils
 from open_prices.proofs.factories import (
     PriceTagFactory,
     ProofFactory,
@@ -730,6 +731,99 @@ class ProofUploadApiTest(TestCase):
         self.assertTrue(response.data["file_path"].endswith(".webp"))
         stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
         self.assertEqual(stored_file_path.read_bytes(), file_content)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_webp_with_color_profile_and_alpha_stored_as_is(self):
+        # extended WebP (VP8X, ICCP, ALPH chunks) without metadata: also clean
+        icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        fp = BytesIO()
+        Image.new("RGBA", (100, 100), color=(255, 0, 0, 128)).save(
+            fp, format="WEBP", icc_profile=icc_profile
+        )
+        file_content = fp.getvalue()
+        self.assertIn(b"ICCP", file_content)
+        self.assertIn(b"ALPH", file_content)
+        response = self.client.post(
+            self.url,
+            {**self.data, "file": SimpleUploadedFile("proof", file_content)},
+        )
+        self.assertEqual(response.status_code, 201)
+        stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
+        self.assertEqual(stored_file_path.read_bytes(), file_content)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_webp_not_clean_converted(self):
+        # WebP with something else than the image (metadata, animation,
+        # unknown data): converted like the other formats
+        def save_webp(**save_kwargs):
+            fp = BytesIO()
+            Image.new("RGB", (200, 100), color="red").save(
+                fp, format="WEBP", **save_kwargs
+            )
+            return fp.getvalue()
+
+        def add_chunk(file_content, chunk_type, chunk_data):
+            content = file_content + chunk_type
+            content += struct.pack("<I", len(chunk_data)) + chunk_data
+            return content[:4] + struct.pack("<I", len(content) - 8) + content[8:]
+
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6  # rotated 90°
+        exif[ExifTags.Base.GPSInfo] = {ExifTags.GPS.GPSLatitude: (48.0, 51.0, 24.0)}
+        junk = b"<script>alert(1)</script>" * 1000
+        for name, file_content, size in [
+            ("EXIF", save_webp(exif=exif.tobytes()), (100, 200)),
+            (
+                "XMP",
+                save_webp(xmp=b'<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>'),
+                (200, 100),
+            ),
+            (
+                "animated",
+                save_webp(
+                    save_all=True, append_images=[Image.new("RGB", (200, 100), "blue")]
+                ),
+                (200, 100),
+            ),
+            ("data after the image", save_webp() + junk, (200, 100)),
+            ("unknown chunk", add_chunk(save_webp(), b"JUNK", junk), (200, 100)),
+        ]:
+            with self.subTest(name):
+                response = self.client.post(
+                    self.url,
+                    {**self.data, "file": SimpleUploadedFile("proof", file_content)},
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertTrue(response.data["file_path"].endswith(".webp"))
+                self.assertEqual(response.data["mimetype"], "image/webp")
+                stored_content = (
+                    settings.IMAGES_DIR / response.data["file_path"]
+                ).read_bytes()
+                self.assertNotEqual(stored_content, file_content)
+                self.assertNotIn(b"script", stored_content)
+                # only the image is left
+                self.assertTrue(
+                    proof_utils.is_clean_webp(
+                        BytesIO(stored_content), len(stored_content)
+                    )
+                )
+                with Image.open(BytesIO(stored_content)) as stored_image:
+                    self.assertEqual(stored_image.format, "WEBP")
+                    self.assertEqual(stored_image.size, size)
+                    self.assertEqual(dict(stored_image.getexif()), {})
+                    self.assertNotIn("xmp", stored_image.info)
+                    self.assertFalse(stored_image.is_animated)
+                    for stored, expected in zip(
+                        stored_image.convert("RGB").getpixel((50, 50)),
+                        ImageColor.getrgb("red"),
+                        strict=True,
+                    ):
+                        self.assertAlmostEqual(stored, expected, delta=10)
+                # the MD5 hash is the one of the uploaded file (duplicate detection)
+                self.assertEqual(
+                    Proof.objects.get(id=response.data["id"]).image_md5_hash,
+                    hashlib.md5(file_content).hexdigest(),
+                )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_image_too_large(self):

@@ -17,8 +17,8 @@ PROOF_FILE_HELP_TEXT = (
     f"Image ({', '.join(proof_constants.IMAGE_FORMAT_LIST)}) "
     f"or PDF (max {proof_constants.PDF_MAX_PAGE_COUNT} pages), "
     "its format is detected from its content. "
-    "Images in another format than WebP and PDFs are converted to WebP "
-    "(without their metadata)."
+    "Everything is converted to WebP, without metadata "
+    "(WebP images without metadata are stored as is)."
 )
 
 
