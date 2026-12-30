@@ -33,7 +33,7 @@ The format is detected from the file content: the file name and the content type
 
 All the images are stored in WebP: lighter files, displayed by all browsers, and without the metadata of the original photo (the files are public). The conversion (see [#577](https://github.com/openfoodfacts/open-prices/issues/577)):
 
-- uses quality 80, and keeps the full resolution
+- uses quality 80, and keeps the full resolution (up to the max size of a WebP image: 16383 pixels per side, bigger images are resized)
 - rotates the image according to its EXIF orientation
 - doesn't keep its metadata (EXIF, XMP: GPS position, date...), only the color profile
 - doesn't keep the original file
