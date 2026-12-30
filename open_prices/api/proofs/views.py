@@ -1,7 +1,11 @@
 from pathlib import Path
 
 from django.conf import settings
-from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUploadedFile
+from django.core.files.uploadedfile import (
+    InMemoryUploadedFile,
+    TemporaryUploadedFile,
+    UploadedFile,
+)
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from django_q.tasks import async_task
@@ -85,6 +89,15 @@ def base_upload(request: Request, draft: bool = False) -> Response:
     if not file:
         return Response(
             {"file": ["This field is required."]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if not isinstance(file, UploadedFile):
+        return Response(
+            {
+                "file": [
+                    "Submitted data was not a file. Check the encoding type on the form."
+                ]
+            },
             status=status.HTTP_400_BAD_REQUEST,
         )
     try:

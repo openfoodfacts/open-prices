@@ -464,6 +464,15 @@ class ProofUploadApiTest(TestCase):
             headers={"Authorization": f"Bearer {self.user_session.token}"},
         )
         self.assertEqual(response.status_code, 400)
+        # non-file value for file: NOK (400 instead of 500)
+        data = {**self.data, "file": "not-a-file"}
+        response = self.client.post(
+            self.url,
+            data,
+            headers={"Authorization": f"Bearer {self.user_session.token}"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("file", response.data)
         # without currency: OK
         # (each upload reads the file: new image, different color to avoid duplicates)
         data = self.data.copy()
