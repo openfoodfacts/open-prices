@@ -19,7 +19,7 @@ from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
 from freezegun import freeze_time
-from PIL import ExifTags, Image, ImageColor
+from PIL import ExifTags, Image, ImageCms, ImageColor
 
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
@@ -853,21 +853,23 @@ class ProofUploadApiTest(TestCase):
         exif = Image.Exif()
         exif[ExifTags.Base.Orientation] = 6  # rotated 90°
         exif[ExifTags.Base.GPSInfo] = {ExifTags.GPS.GPSLatitude: (48.0, 51.0, 24.0)}
-        for image_format, color in [
-            ("JPEG", "green"),
-            ("PNG", "yellow"),
-            ("HEIF", "red"),
-            ("AVIF", "blue"),
+        xmp = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>'
+        for image_format, color, has_xmp in [
+            ("JPEG", "green", True),
+            ("PNG", "yellow", False),  # XMP not written by Pillow
+            ("HEIF", "red", True),
+            ("AVIF", "blue", True),
         ]:
             with self.subTest(image_format=image_format):
                 fp = BytesIO()
                 Image.new("RGB", (200, 100), color=color).save(
-                    fp, format=image_format, exif=exif.tobytes()
+                    fp, format=image_format, exif=exif.tobytes(), xmp=xmp
                 )
                 file_content = fp.getvalue()
-                # the uploaded file has EXIF data (GPS position)
+                # the uploaded file has EXIF (GPS position) & XMP data
                 with Image.open(BytesIO(file_content)) as uploaded_image:
                     self.assertIn(ExifTags.Base.GPSInfo, uploaded_image.getexif())
+                    self.assertEqual("xmp" in uploaded_image.info, has_xmp)
                 response = self.client.post(
                     self.url,
                     {
@@ -929,6 +931,56 @@ class ProofUploadApiTest(TestCase):
             self.assertEqual(image.size, (3000, 20))
             self.assertEqual(image.mode, "RGBA")
             self.assertEqual(image.getpixel((10, 10))[3], 0)
+
+    def upload_and_open_stored_image(self, image, image_format, **save_kwargs):
+        fp = BytesIO()
+        image.save(fp, format=image_format, **save_kwargs)
+        response = self.client.post(
+            self.url, {**self.data, "file": SimpleUploadedFile("proof", fp.getvalue())}
+        )
+        self.assertEqual(response.status_code, 201)
+        stored_image = Image.open(settings.IMAGES_DIR / response.data["file_path"])
+        self.addCleanup(stored_image.close)
+        return stored_image
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_16_bit_grayscale(self):
+        # 16-bit grayscale PNG (ex: scan): scaled to 8 bits (not clipped at 255)
+        pixels = np.repeat(np.array([0, 32768, 65535], dtype=np.uint16), 10)
+        image = Image.fromarray(np.tile(pixels, (10, 1)))
+        self.assertEqual(image.mode, "I;16")
+        stored_image = self.upload_and_open_stored_image(image, "PNG")
+        self.assertEqual(stored_image.mode, "RGB")
+        for x, expected in [(5, 0), (15, 127), (25, 255)]:
+            for value in stored_image.getpixel((x, 5)):
+                self.assertAlmostEqual(value, expected, delta=10)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_transparent_color(self):
+        # RGB PNG with a transparent color (no alpha channel): kept transparent
+        image = Image.new("RGB", (20, 10), color=(255, 0, 255))
+        image.paste((0, 255, 0), (10, 0, 20, 10))
+        stored_image = self.upload_and_open_stored_image(
+            image, "PNG", transparency=(255, 0, 255)
+        )
+        self.assertEqual(stored_image.mode, "RGBA")
+        self.assertEqual(stored_image.getpixel((5, 5))[3], 0)
+        self.assertEqual(stored_image.getpixel((15, 5))[3], 255)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_color_profile(self):
+        # the color profile is only kept if the pixels are not converted
+        # (a grayscale profile doesn't describe RGB pixels)
+        icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        for mode, kept in [("RGB", True), ("L", False), ("CMYK", False)]:
+            with self.subTest(mode=mode):
+                stored_image = self.upload_and_open_stored_image(
+                    Image.new(mode, (20, 10)), "JPEG", icc_profile=icc_profile
+                )
+                self.assertEqual(stored_image.mode, "RGB")
+                self.assertEqual(
+                    stored_image.info.get("icc_profile"), icc_profile if kept else None
+                )
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_converted_to_webp_method(self):
