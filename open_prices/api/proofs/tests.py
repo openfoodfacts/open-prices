@@ -2008,6 +2008,28 @@ class ProofDraftAnonymizeApiTest(TestCase):
         self.assertIn("detail", response.data)
         self.assertEqual(response.data["detail"], "No Proof matches the given query.")
 
+    def test_anonymize_draft_receipt_without_file_error(self):
+        """Check that draft receipts without image paths return 400 instead of 500."""
+        proof_without_file = ProofFactory(
+            file_path="",
+            image_thumb_path=None,
+            draft=True,
+            owner=self.session.user.user_id,
+            type=proof_constants.TYPE_RECEIPT,
+        )
+        url = reverse(
+            "api:proofs-drafts-anonymize-receipt",
+            args=[proof_without_file.id],
+        )
+        response = self.client.post(
+            url,
+            data={"bounding_boxes": [[0.1, 0.1, 0.2, 0.2]]},
+            headers={"Authorization": f"Bearer {self.session.token}"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.data)
+
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_anonymize_draft_receipt(self):
         """Check the anonymized version of the receipt is saved on disk."""

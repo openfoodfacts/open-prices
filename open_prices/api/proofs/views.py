@@ -378,6 +378,12 @@ class ProofDraftViewSet(
         serializer = DraftProofAnonymizeRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
+        if not proof.file_path or not proof.image_thumb_path:
+            return Response(
+                {"detail": "Proof does not have an image file to anonymize."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         image_path = Path(proof.file_path)
         image_thumb_path = Path(proof.image_thumb_path)
         # Redact the personal information from the image by drawing black boxes over
