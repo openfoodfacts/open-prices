@@ -96,6 +96,7 @@ from open_prices.proofs.utils import (
     convert_image,
     crop_image,
     generate_image_thumbnail_cv2,
+    is_clean_webp,
     match_category_price_tag_with_category_price,
     match_product_price_tag_with_product_price,
     match_proof_price_tags_with_prices,
@@ -3816,7 +3817,7 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
 
         def change_proof(*args, **kwargs):
             Proof.all_objects.filter(id=proof.id).update(file_path="0001/other.webp")
-            return "0001/abcdefghij.400.webp"
+            return "0001/abcdefghij.tmp.400.webp"
 
         with patch(
             "open_prices.proofs.management.commands.convert_proof_images_to_webp.generate_thumbnail",
@@ -3843,3 +3844,78 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         proof.refresh_from_db()
         with Image.open(proof.file_path_full) as img:
             self.assertEqual(img.format, "WEBP")
+
+    def test_include_webp(self):
+        # stored WebP files: only converted if they contain something else
+        # than the image (metadata...), and only with --include-webp
+        image = Image.new("RGB", (800, 600), color="red")
+        proof_clean = self.create_proof("0001/aaaaaaaaaa.webp", "image/webp", image)
+        exif = Image.Exif()
+        exif[0x0112] = 6  # orientation: rotated
+        exif[0x010F] = "Camera maker"
+        image.info["exif"] = exif.tobytes()
+        proof_exif = self.create_proof("0001/bbbbbbbbbb.webp", "image/webp", image)
+        proof_jpeg = self.create_proof("0001/cccccccccc.jpg", "image/jpeg", image)
+        stored_files = self.get_stored_files()
+        clean_content = (self.images_dir / proof_clean.file_path).read_bytes()
+        exif_content = (self.images_dir / proof_exif.file_path).read_bytes()
+        history_count = Proof.history.count()
+
+        result, stdout = self.call_command("--dry-run", "--include-webp")
+        self.assertIn("Dry run: 2 proofs to convert", result)
+        self.assertIn("1 WebP left as is", result)
+        self.assertEqual(self.get_stored_files(), stored_files)
+
+        # without the option: WebP files are not checked
+        result, stdout = self.call_command()
+        self.assertIn("1 proofs converted", result)
+        self.assertIn("0 WebP left as is", result)
+        self.assertEqual(
+            (self.images_dir / proof_exif.file_path).read_bytes(), exif_content
+        )
+        proof_jpeg.refresh_from_db()
+        self.assertEqual(proof_jpeg.file_path, "0001/cccccccccc.webp")
+
+        result, stdout = self.call_command("--include-webp")
+        self.assertIn("1 proofs converted", result)
+        self.assertIn("0 skipped", result)
+        # the clean ones: the proof converted above too
+        self.assertIn("2 WebP left as is", result)
+        # same files (no temporary file left)
+        self.assertEqual(
+            self.get_stored_files(),
+            [
+                "0001/aaaaaaaaaa.400.webp",
+                "0001/aaaaaaaaaa.webp",
+                "0001/bbbbbbbbbb.400.webp",
+                "0001/bbbbbbbbbb.webp",
+                "0001/cccccccccc.400.webp",
+                "0001/cccccccccc.webp",
+            ],
+        )
+        # clean WebP: untouched
+        self.assertEqual(
+            (self.images_dir / proof_clean.file_path).read_bytes(), clean_content
+        )
+        self.assertEqual(proof_clean.history.count(), 1)
+        # WebP with metadata: replaced (same path), with a history entry
+        proof_exif.refresh_from_db()
+        self.assertEqual(proof_exif.file_path, "0001/bbbbbbbbbb.webp")
+        self.assertEqual(proof_exif.image_thumb_path, "0001/bbbbbbbbbb.400.webp")
+        new_content = (self.images_dir / proof_exif.file_path).read_bytes()
+        self.assertNotEqual(new_content, exif_content)
+        self.assertTrue(is_clean_webp(io.BytesIO(new_content), len(new_content)))
+        with Image.open(proof_exif.file_path_full) as img:
+            self.assertEqual(img.size, (600, 800))  # rotated
+            self.assertEqual(len(img.getexif()), 0)
+        with Image.open(self.images_dir / proof_exif.image_thumb_path) as img_thumb:
+            self.assertEqual(max(img_thumb.size), settings.THUMBNAIL_SIZE)
+        self.assertEqual(
+            proof_exif.history.first().history_change_reason,
+            "convert_proof_images_to_webp command",
+        )
+        self.assertEqual(Proof.history.count(), history_count + 2)
+        # run again: nothing left to convert
+        result, stdout = self.call_command("--include-webp")
+        self.assertIn("0 proofs converted", result)
+        self.assertIn("3 WebP left as is", result)

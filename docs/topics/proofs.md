@@ -54,7 +54,7 @@ All the images are stored in WebP: lighter files, displayed by all browsers, and
 
 WebP files are converted too, so that no file is stored as received: whatever a file contains besides the image (EXIF or XMP metadata, animation, unknown data, data after the image) is not kept (animations: only the first image is kept). The images sent by the web app are then compressed twice (in the browser, then here): the measured loss is small (PSNR around 45 dB on 12 megapixel photos).
 
-The JPEG & PNG images stored before this conversion existed are converted with the `convert_proof_images_to_webp` management command (see [Data quality](data-quality.md)).
+The images stored before these conversions existed (JPEG, PNG, WebP with metadata) are converted with the `convert_proof_images_to_webp` management command (see [Data quality](data-quality.md)).
 
 The images are not compressed again when sent to the ML models (see [AI](ai/README.md)).
 
