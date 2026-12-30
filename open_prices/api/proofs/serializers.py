@@ -17,8 +17,8 @@ PROOF_FILE_HELP_TEXT = (
     f"Image ({', '.join(proof_constants.IMAGE_FORMAT_LIST)}) "
     f"or PDF (max {proof_constants.PDF_MAX_PAGE_COUNT} pages), "
     "its format is detected from its content. "
-    f"{' & '.join(proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST)} images "
-    "(ex: HEIC) and PDFs are converted to WebP."
+    "Images in another format than WebP and PDFs are converted to WebP "
+    "(without their metadata)."
 )
 
 

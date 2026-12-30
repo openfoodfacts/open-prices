@@ -112,6 +112,11 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> Image.Image:
         Image.Resampling.LANCZOS,
     )
     save_kwargs = {"icc_profile": icc_profile} if icc_profile else {}
+    if (
+        image.width * image.height
+        > proof_constants.IMAGE_WEBP_FAST_METHOD_MIN_MEGAPIXELS * 1_000_000
+    ):
+        save_kwargs["method"] = proof_constants.IMAGE_WEBP_FAST_METHOD
     image.save(
         file_full_path,
         format="WEBP",
@@ -241,8 +246,8 @@ def store_image(
     """
     Create a file in the images directory with a random name and the
     correct extension (detected from the image content), and its thumbnail.
-    Images in a format not displayed by all browsers (HEIC, AVIF) and
-    rendered PDFs are converted to WebP.
+    All the images are stored in WebP: the other formats (JPEG, PNG, HEIC,
+    AVIF) and rendered PDFs are converted (see save_image_as_webp).
 
     :param img: the uploaded image, already decoded (see open_image)
     :param file: the uploaded file (stored as is if not converted)

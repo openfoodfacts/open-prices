@@ -12,14 +12,12 @@ TYPE_CHOICES = [(key, key) for key in TYPE_LIST]
 # the content type sent by the client is ignored)
 # HEIF: HEIC/HEIF photos (iPhones, some Android phones), opened by pillow-heif
 IMAGE_FORMAT_LIST = ["JPEG", "PNG", "WEBP", "HEIF", "AVIF"]
-# Formats not displayed by all browsers: converted to WebP before being stored
-IMAGE_FORMAT_CONVERT_TO_WEBP_LIST = ["HEIF", "AVIF"]
-# Pillow format -> (extension, mimetype), for the formats stored as is
+# Formats converted to WebP before being stored: lighter files, without
+# metadata (EXIF: GPS position...), displayed by all browsers (HEIF, AVIF)
 # MPO: multi-picture JPEG, taken by many phones (opened by the JPEG plugin)
+IMAGE_FORMAT_CONVERT_TO_WEBP_LIST = ["JPEG", "MPO", "PNG", "HEIF", "AVIF"]
+# Pillow format -> (extension, mimetype), for the formats stored as is
 IMAGE_FORMAT_EXTENSION_MIMETYPE = {
-    "JPEG": (".jpg", "image/jpeg"),
-    "MPO": (".jpg", "image/jpeg"),
-    "PNG": (".png", "image/png"),
     "WEBP": (".webp", "image/webp"),
 }
 # Max size of an uploaded image, checked before decoding it (RAM usage:
@@ -28,6 +26,11 @@ IMAGE_MAX_MEGAPIXELS = 120
 # Conversion to WebP
 IMAGE_WEBP_QUALITY = 80
 IMAGE_WEBP_MAX_SIZE = 16383  # max width & height of a WebP image
+# Above this size, the conversion uses a faster compression method (files
+# ~15% bigger): the default one gets very slow on huge images (measured:
+# 17s instead of 2s for 108 megapixels)
+IMAGE_WEBP_FAST_METHOD_MIN_MEGAPIXELS = 50
+IMAGE_WEBP_FAST_METHOD = 2  # Pillow default: 4
 # PDF: converted to a single WebP image (pages one below the other)
 PDF_MAX_PAGE_COUNT = 10
 PDF_RENDER_DPI = 200
