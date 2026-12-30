@@ -3627,3 +3627,213 @@ class FixProofFieldsCommandTest(TestCase):
         self.assertEqual(
             mock_set_missing_fields.call_args.args[0].id, proof_without_location.id
         )
+
+
+class ConvertProofImagesToWebpCommandTest(TestCase):
+    COMMAND = "convert_proof_images_to_webp"
+
+    def setUp(self):
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        self.images_dir = Path(tmp_dir.name)
+        self.enterContext(override_settings(IMAGES_DIR=self.images_dir))
+
+    def create_proof(self, file_path, mimetype, image=None, content=None, **kwargs):
+        """Create a proof with its stored file (& thumbnail for images)."""
+        proof = ProofFactory(**kwargs)
+        full_path = self.images_dir / file_path
+        full_path.parent.mkdir(exist_ok=True, parents=True)
+        image_thumb_path = None
+        if image is not None:
+            image.save(full_path, **image.info)
+            image_thumb_path = str(
+                Path(file_path).with_suffix(f".400{full_path.suffix}")
+            )
+            image.resize((10, 10)).save(self.images_dir / image_thumb_path)
+        elif content is not None:
+            full_path.write_bytes(content)
+        Proof.all_objects.filter(id=proof.id).update(
+            file_path=file_path, mimetype=mimetype, image_thumb_path=image_thumb_path
+        )
+        return Proof.all_objects.get(id=proof.id)
+
+    def get_stored_files(self):
+        return sorted(
+            str(path.relative_to(self.images_dir))
+            for path in self.images_dir.rglob("*")
+            if path.is_file()
+        )
+
+    def call_command(self, *args):
+        stdout = io.StringIO()
+        result = management.call_command(self.COMMAND, *args, stdout=stdout)
+        return result, stdout.getvalue()
+
+    def test_convert_jpeg_and_png(self):
+        image_jpeg = Image.new("RGB", (800, 600), color="red")
+        exif = Image.Exif()
+        exif[0x0112] = 6  # orientation: rotated
+        exif[0x010F] = "Camera maker"
+        image_jpeg.info["exif"] = exif.tobytes()
+        proof_jpeg = self.create_proof("0001/abcdefghij.jpg", "image/jpeg", image_jpeg)
+        proof_png = self.create_proof(
+            "0002/klmnopqrst.png",
+            "image/png",
+            Image.new("RGBA", (600, 800), color=(0, 255, 0, 128)),
+            draft=True,
+        )
+        # OCR data: stored next to the image (same name)
+        (self.images_dir / "0001/abcdefghij.json.gz").write_bytes(b"ocr")
+        history_count = Proof.history.count()
+
+        result, stdout = self.call_command()
+
+        self.assertIn("2 proofs converted", result)
+        self.assertIn("0 skipped", result)
+        self.assertEqual(
+            self.get_stored_files(),
+            [
+                "0001/abcdefghij.400.webp",
+                "0001/abcdefghij.json.gz",
+                "0001/abcdefghij.webp",
+                "0002/klmnopqrst.400.webp",
+                "0002/klmnopqrst.webp",
+            ],
+        )
+        for proof, size, mode in [
+            (proof_jpeg, (600, 800), "RGB"),  # rotated
+            (proof_png, (600, 800), "RGBA"),  # transparency kept
+        ]:
+            updated = proof.updated
+            file_path = Path(proof.file_path).with_suffix(".webp")
+            proof.refresh_from_db()
+            self.assertEqual(proof.file_path, str(file_path))
+            self.assertEqual(
+                proof.image_thumb_path, str(file_path.with_suffix(".400.webp"))
+            )
+            self.assertEqual(proof.mimetype, "image/webp")
+            self.assertEqual(proof.updated, updated)
+            with Image.open(proof.file_path_full) as img:
+                self.assertEqual(img.format, "WEBP")
+                self.assertEqual(img.size, size)
+                self.assertEqual(img.mode, mode)
+                # metadata removed
+                self.assertEqual(len(img.getexif()), 0)
+            with Image.open(self.images_dir / proof.image_thumb_path) as img_thumb:
+                self.assertEqual(img_thumb.format, "WEBP")
+                self.assertEqual(max(img_thumb.size), settings.THUMBNAIL_SIZE)
+        # no history entry
+        self.assertEqual(Proof.history.count(), history_count)
+        # run again: nothing left to convert
+        result, stdout = self.call_command()
+        self.assertIn("0 proofs converted", result)
+
+    def test_png_first_and_limit(self):
+        proof_jpeg = self.create_proof(
+            "0001/abcdefghij.jpg", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        proof_png = self.create_proof(
+            "0001/klmnopqrst.png", "image/png", Image.new("RGB", (100, 100))
+        )
+        result, stdout = self.call_command("--limit=1")
+        self.assertIn("1 proofs converted", result)
+        proof_jpeg.refresh_from_db()
+        proof_png.refresh_from_db()
+        self.assertEqual(proof_jpeg.file_path, "0001/abcdefghij.jpg")
+        self.assertEqual(proof_png.file_path, "0001/klmnopqrst.webp")
+
+    def test_dry_run(self):
+        proof = self.create_proof(
+            "0001/abcdefghij.jpg", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        stored_files = self.get_stored_files()
+        result, stdout = self.call_command("--dry-run")
+        self.assertIn("Dry run: 1 proofs to convert", result)
+        self.assertEqual(self.get_stored_files(), stored_files)
+        proof.refresh_from_db()
+        self.assertEqual(proof.file_path, "0001/abcdefghij.jpg")
+        self.assertEqual(proof.mimetype, "image/jpeg")
+
+    def test_skipped(self):
+        # already WebP (even with an outdated mimetype): not selected
+        proof_webp = self.create_proof(
+            "0001/aaaaaaaaaa.webp", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        # not an image
+        proof_json = self.create_proof(
+            "0001/bbbbbbbbbb.json", "application/json", content=b"{}"
+        )
+        # file not found
+        proof_missing = self.create_proof("0001/cccccccccc.jpg", "image/jpeg")
+        # broken image (truncated)
+        proof_broken = self.create_proof(
+            "0001/dddddddddd.png", "image/png", Image.new("RGB", (100, 100))
+        )
+        broken_path = self.images_dir / proof_broken.file_path
+        broken_path.write_bytes(broken_path.read_bytes()[:60])
+        # the new file name is the image of another proof
+        proof_same_name = self.create_proof(
+            "0001/aaaaaaaaaa.jpg", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        proofs = [proof_webp, proof_json, proof_missing, proof_broken, proof_same_name]
+        stored_files = self.get_stored_files()
+        webp_content = (self.images_dir / proof_webp.file_path).read_bytes()
+
+        result, stdout = self.call_command()
+
+        self.assertIn("0 proofs converted", result)
+        self.assertIn("4 skipped", result)
+        self.assertIn(
+            f"proof {proof_json.id} (0001/bbbbbbbbbb.json): not a JPEG", stdout
+        )
+        self.assertIn(
+            f"proof {proof_missing.id} (0001/cccccccccc.jpg): file not", stdout
+        )
+        self.assertIn(f"proof {proof_broken.id} (0001/dddddddddd.png): ", stdout)
+        self.assertIn(f"proof {proof_same_name.id} (0001/aaaaaaaaaa.jpg): ", stdout)
+        # nothing changed: files (no partial file left) & proofs
+        self.assertEqual(self.get_stored_files(), stored_files)
+        self.assertEqual(
+            (self.images_dir / proof_webp.file_path).read_bytes(), webp_content
+        )
+        for proof in proofs:
+            file_path, mimetype = proof.file_path, proof.mimetype
+            proof.refresh_from_db()
+            self.assertEqual(proof.file_path, file_path)
+            self.assertEqual(proof.mimetype, mimetype)
+
+    def test_proof_changed_during_conversion(self):
+        proof = self.create_proof(
+            "0001/abcdefghij.jpg", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        stored_files = self.get_stored_files()
+
+        def change_proof(*args, **kwargs):
+            Proof.all_objects.filter(id=proof.id).update(file_path="0001/other.webp")
+            return "0001/abcdefghij.400.webp"
+
+        with patch(
+            "open_prices.proofs.management.commands.convert_proof_images_to_webp.generate_thumbnail",
+            side_effect=change_proof,
+        ):
+            result, stdout = self.call_command()
+        self.assertIn("1 skipped", result)
+        # the old files are kept, the new one is removed
+        self.assertEqual(self.get_stored_files(), stored_files)
+        proof.refresh_from_db()
+        self.assertEqual(proof.file_path, "0001/other.webp")
+
+    def test_file_left_by_a_stopped_run_is_overwritten(self):
+        proof = self.create_proof(
+            "0001/abcdefghij.jpg", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        (self.images_dir / "0001/abcdefghij.webp").write_bytes(b"partial")
+        result, stdout = self.call_command()
+        self.assertIn("1 proofs converted", result)
+        self.assertEqual(
+            self.get_stored_files(),
+            ["0001/abcdefghij.400.webp", "0001/abcdefghij.webp"],
+        )
+        proof.refresh_from_db()
+        with Image.open(proof.file_path_full) as img:
+            self.assertEqual(img.format, "WEBP")
