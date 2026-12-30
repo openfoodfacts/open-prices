@@ -50,9 +50,9 @@ create the dockers with
 docker compose up
 ```
 
-The sever should be running on <http://127.0.0.1:8000/>.
+The server should be running on <http://127.0.0.1:8000/>.
 
-The run the migration of the database with
+Then run the migration of the database with
 
 ```sh
 make migrate-db
