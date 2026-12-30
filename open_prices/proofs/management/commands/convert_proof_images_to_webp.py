@@ -4,7 +4,9 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from PIL import Image, UnidentifiedImageError
+from simple_history.utils import bulk_update_with_history
 
 from open_prices.proofs import constants as proof_constants
 from open_prices.proofs.models import Proof
@@ -18,6 +20,7 @@ WEBP_EXTENSION, WEBP_MIMETYPE = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
 # the formats of the stored images to convert (MPO: opened as JPEG first)
 SOURCE_FORMAT_LIST = ["JPEG", "PNG"]
 PROGRESS_EVERY = 100
+CHANGE_REASON = "convert_proof_images_to_webp command"
 
 
 class SkipProof(Exception):
@@ -79,17 +82,28 @@ def convert_proof_image_to_webp(
                 WEBP_EXTENSION,
                 WEBP_MIMETYPE,
             )
-        # queryset update: no signals (ML models...), no history entry,
-        # 'updated' unchanged. Only if the image didn't change in the meantime
-        updated_count = Proof.all_objects.filter(
-            id=proof_id, file_path=file_path
-        ).update(
-            file_path=new_file_path,
-            image_thumb_path=new_thumb_path,
-            mimetype=WEBP_MIMETYPE,
-        )
-        if not updated_count:
-            raise SkipProof("proof changed or deleted during the conversion")
+        # no signals (ML models...) & 'updated' unchanged, but a history
+        # entry: the only trace of the old file (in the change reason:
+        # older proofs have no previous history entry).
+        # Only if the image didn't change in the meantime (row locked)
+        with transaction.atomic():
+            proof = (
+                Proof.all_objects.select_for_update()
+                .filter(id=proof_id, file_path=file_path)
+                .first()
+            )
+            if proof is None:
+                raise SkipProof("proof changed or deleted during the conversion")
+            proof.file_path = new_file_path
+            proof.image_thumb_path = new_thumb_path
+            proof.mimetype = WEBP_MIMETYPE
+            bulk_update_with_history(
+                [proof],
+                Proof,
+                ["file_path", "image_thumb_path", "mimetype"],
+                default_change_reason=f"{CHANGE_REASON} (was {file_path})"[:100],
+                manager=Proof.all_objects,
+            )
     except BaseException as e:
         # no orphan or partial files
         new_full_path.unlink(missing_ok=True)
@@ -115,7 +129,8 @@ class Command(BaseCommand):
     help = """
     Convert the images of the existing proofs (JPEG, PNG) to WebP, like the
     new uploads: smaller files, without their metadata (EXIF, XMP).
-    The thumbnails are generated again. The old files are deleted.
+    The thumbnails are generated again. The old files are deleted (their
+    path is kept in the history of the proof, in the change reason).
     Can be stopped & run again: only the remaining proofs are converted.
     """
 
