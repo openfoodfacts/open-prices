@@ -48,6 +48,63 @@ def needs_conversion(file_path: str) -> bool:
         return not is_clean_webp(file, full_path.stat().st_size)
 
 
+def get_webp_paths(file_path: str) -> tuple[str, str]:
+    """The paths of the WebP image & thumbnail: same directory & file name.
+    Example: 0001/dWQ5Hjm1H6.png -> 0001/dWQ5Hjm1H6.webp"""
+    path = Path(file_path)
+    return (
+        generate_relative_path(path.parent.name, path.stem, WEBP_EXTENSION),
+        generate_relative_path(
+            path.parent.name, f"{path.stem}.{settings.THUMBNAIL_SIZE}", WEBP_EXTENSION
+        ),
+    )
+
+
+def set_proof_webp_paths(proof: Proof, file_path: str, image_thumb_path: str) -> None:
+    """No signals (ML models...) & 'updated' unchanged, but a history entry
+    (the previous one holds the old path & mimetype)."""
+    proof.file_path = file_path
+    proof.image_thumb_path = image_thumb_path
+    proof.mimetype = WEBP_MIMETYPE
+    bulk_update_with_history(
+        [proof],
+        Proof,
+        ["file_path", "image_thumb_path", "mimetype"],
+        default_change_reason=CHANGE_REASON,
+        manager=Proof.all_objects,
+    )
+
+
+def needs_repair(file_path: str) -> bool:
+    """The image was already converted, but the proof has its old paths
+    again: they were saved back by an update of the proof that started before
+    the conversion (the old files are deleted, the WebP ones exist)."""
+    new_file_path, new_thumb_path = get_webp_paths(file_path)
+    return (
+        new_file_path != file_path
+        and not (settings.IMAGES_DIR / file_path).is_file()
+        and (settings.IMAGES_DIR / new_file_path).is_file()
+        and (settings.IMAGES_DIR / new_thumb_path).is_file()
+        and not Proof.all_objects.filter(file_path=new_file_path).exists()
+    )
+
+
+def repair_proof_paths(proof_id: int, file_path: str) -> None:
+    """Set the paths of the WebP files again (see needs_repair).
+
+    :raises SkipProof: if the proof changed in the meantime
+    """
+    with transaction.atomic():
+        proof = (
+            Proof.objects.select_for_update()
+            .filter(id=proof_id, file_path=file_path)
+            .first()
+        )
+        if proof is None:
+            raise SkipProof("proof changed or deleted during the repair")
+        set_proof_webp_paths(proof, *get_webp_paths(file_path))
+
+
 def convert_proof_image_to_webp(
     proof_id: int, file_path: str, image_thumb_path: str | None
 ) -> tuple[int, int]:
@@ -69,10 +126,7 @@ def convert_proof_image_to_webp(
     )
     current_dir = old_full_path.parent
     file_stem = old_full_path.stem
-    new_file_path = generate_relative_path(current_dir.name, file_stem, WEBP_EXTENSION)
-    new_thumb_path = generate_relative_path(
-        current_dir.name, f"{file_stem}.{settings.THUMBNAIL_SIZE}", WEBP_EXTENSION
-    )
+    new_file_path, new_thumb_path = get_webp_paths(file_path)
     new_full_path = settings.IMAGES_DIR / new_file_path
     new_thumb_full_path = settings.IMAGES_DIR / new_thumb_path
     # files left by a run that was stopped are overwritten
@@ -109,29 +163,20 @@ def convert_proof_image_to_webp(
                 WEBP_MIMETYPE,
             )
         size_after = file_size(tmp_full_path) + file_size(tmp_thumb_full_path)
-        # no signals (ML models...) & 'updated' unchanged, but a history
-        # entry (the previous one holds the old path & mimetype).
-        # Only if the image didn't change in the meantime (row locked)
+        # only if the image didn't change in the meantime (row locked)
         with transaction.atomic():
             proof = (
-                Proof.all_objects.select_for_update()
+                Proof.objects.select_for_update()
                 .filter(id=proof_id, file_path=file_path)
                 .first()
             )
             if proof is None:
                 raise SkipProof("proof changed or deleted during the conversion")
-            os.replace(tmp_full_path, new_full_path)
+            # the thumbnail first: if replacing a stored WebP stops in
+            # between, its image is unchanged and is converted by the next run
             os.replace(tmp_thumb_full_path, new_thumb_full_path)
-            proof.file_path = new_file_path
-            proof.image_thumb_path = new_thumb_path
-            proof.mimetype = WEBP_MIMETYPE
-            bulk_update_with_history(
-                [proof],
-                Proof,
-                ["file_path", "image_thumb_path", "mimetype"],
-                default_change_reason=CHANGE_REASON,
-                manager=Proof.all_objects,
-            )
+            os.replace(tmp_full_path, new_full_path)
+            set_proof_webp_paths(proof, new_file_path, new_thumb_path)
     except BaseException as e:
         # no orphan or partial files
         tmp_full_path.unlink(missing_ok=True)
@@ -155,6 +200,7 @@ class Command(BaseCommand):
     The thumbnails are generated again. The old files are deleted (their
     path is kept in the history of the proof).
     Can be stopped & run again: only the remaining proofs are converted.
+    Draft proofs are not converted.
     """
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -182,10 +228,13 @@ class Command(BaseCommand):
     def handle(self, *args, **options) -> str:  # type: ignore
         dry_run = options["dry_run"]
         limit = options["limit"]
-        # drafts included. The content of the file decides (not its
-        # extension or the mimetype field): other files are skipped
+        # The content of the file decides (not its extension or the mimetype
+        # field): other files are skipped.
+        # Drafts are not converted: their image can be replaced at any time
+        # (receipt anonymization), and they don't stay drafts for long
+        # (finalized, or deleted after 1 hour)
         proofs = (
-            Proof.all_objects.exclude(file_path=None)
+            Proof.objects.exclude(file_path=None)
             .exclude(file_path="")
             .annotate(
                 # PNG first (the biggest files), WebP last, then by ID
@@ -204,44 +253,56 @@ class Command(BaseCommand):
         proofs = list(proofs)
         self.stdout.write(f"{len(proofs)} proofs to check")
 
-        converted_count = skipped_count = clean_count = 0
+        converted_count = repaired_count = skipped_count = clean_count = 0
         size_before = size_after = 0
         for index, (proof_id, file_path, image_thumb_path) in enumerate(proofs, 1):
             if limit is not None and converted_count >= limit:
                 break
-            if not needs_conversion(file_path):
-                clean_count += 1
-            elif dry_run:
-                converted_count += 1
-                size_before += file_size(settings.IMAGES_DIR / file_path) + file_size(
-                    settings.IMAGES_DIR / image_thumb_path if image_thumb_path else None
-                )
-            else:
-                try:
+            try:
+                if needs_repair(file_path):
+                    if not dry_run:
+                        repair_proof_paths(proof_id, file_path)
+                    repaired_count += 1
+                elif not needs_conversion(file_path):
+                    clean_count += 1
+                elif dry_run:
+                    converted_count += 1
+                    size_before += file_size(
+                        settings.IMAGES_DIR / file_path
+                    ) + file_size(
+                        settings.IMAGES_DIR / image_thumb_path
+                        if image_thumb_path
+                        else None
+                    )
+                else:
                     before, after = convert_proof_image_to_webp(
                         proof_id, file_path, image_thumb_path
                     )
-                except SkipProof as e:
-                    skipped_count += 1
-                    self.stdout.write(f"Skipped: proof {proof_id} ({file_path}): {e}")
-                else:
                     converted_count += 1
                     size_before += before
                     size_after += after
+            # OSError: the file can't be read (ex: deleted in the meantime)
+            except (SkipProof, OSError) as e:
+                skipped_count += 1
+                reason = e if isinstance(e, SkipProof) else f"{type(e).__name__}: {e}"
+                self.stdout.write(f"Skipped: proof {proof_id} ({file_path}): {reason}")
             if index % PROGRESS_EVERY == 0 and not dry_run:
                 self.stdout.write(
                     f"{index}/{len(proofs)}: {converted_count} converted, "
-                    f"{skipped_count} skipped, {clean_count} WebP left as is, "
+                    f"{repaired_count} repaired, {skipped_count} skipped, "
+                    f"{clean_count} WebP left as is, "
                     f"{size_before / 1e6:.1f} MB -> {size_after / 1e6:.1f} MB"
                 )
         # returned: printed, and stored as the task result when run by Django Q
         if dry_run:
             return (
                 f"Dry run: {converted_count} proofs to convert "
-                f"({size_before / 1e6:.1f} MB), {clean_count} WebP left as is"
+                f"({size_before / 1e6:.1f} MB), {repaired_count} to repair, "
+                f"{skipped_count} skipped, {clean_count} WebP left as is"
             )
         return (
             f"{converted_count} proofs converted "
             f"({size_before / 1e6:.1f} MB -> {size_after / 1e6:.1f} MB), "
-            f"{skipped_count} skipped, {clean_count} WebP left as is"
+            f"{repaired_count} repaired, {skipped_count} skipped, "
+            f"{clean_count} WebP left as is"
         )

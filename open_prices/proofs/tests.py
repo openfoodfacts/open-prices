@@ -3681,7 +3681,6 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
             "0002/klmnopqrst.png",
             "image/png",
             Image.new("RGBA", (600, 800), color=(0, 255, 0, 128)),
-            draft=True,
         )
         # OCR data: stored next to the image (same name)
         (self.images_dir / "0001/abcdefghij.json.gz").write_bytes(b"ocr")
@@ -3919,3 +3918,119 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         result, stdout = self.call_command("--include-webp")
         self.assertIn("0 proofs converted", result)
         self.assertIn("3 WebP left as is", result)
+
+    def test_draft_not_converted(self):
+        # drafts: their image can be replaced at any time (anonymization)
+        proof = self.create_proof(
+            "0001/abcdefghij.jpg",
+            "image/jpeg",
+            Image.new("RGB", (100, 100)),
+            draft=True,
+        )
+        stored_files = self.get_stored_files()
+        result, stdout = self.call_command("--include-webp")
+        self.assertIn("0 proofs converted", result)
+        self.assertIn("0 skipped", result)
+        self.assertEqual(self.get_stored_files(), stored_files)
+        proof.refresh_from_db()
+        self.assertEqual(proof.file_path, "0001/abcdefghij.jpg")
+        # once finalized: converted
+        Proof.all_objects.filter(id=proof.id).update(draft=False)
+        result, stdout = self.call_command()
+        self.assertIn("1 proofs converted", result)
+
+    def test_repair_old_paths_saved_back(self):
+        # an update of the proof that started before its conversion saved the
+        # old paths back: the WebP files exist, the old ones are deleted
+        image = Image.new("RGB", (100, 100))
+        proof = self.create_proof("0001/abcdefghij.jpg", "image/jpeg", image)
+        result, stdout = self.call_command()
+        self.assertIn("1 proofs converted", result)
+        Proof.all_objects.filter(id=proof.id).update(
+            file_path="0001/abcdefghij.jpg",
+            image_thumb_path="0001/abcdefghij.400.jpg",
+            mimetype="image/jpeg",
+        )
+        # not repaired: the WebP file is the image of another proof
+        proof_same_name = self.create_proof("0001/klmnopqrst.png", "image/png")
+        other = self.create_proof("0001/klmnopqrst.webp", "image/webp", image)
+        stored_files = self.get_stored_files()
+        history_count = proof.history.count()
+
+        result, stdout = self.call_command("--dry-run")
+        self.assertIn("1 to repair", result)
+        proof.refresh_from_db()
+        self.assertEqual(proof.file_path, "0001/abcdefghij.jpg")
+
+        result, stdout = self.call_command()
+        self.assertIn("0 proofs converted", result)
+        self.assertIn("1 repaired", result)
+        self.assertIn("1 skipped", result)
+        self.assertIn(f"proof {proof_same_name.id} (0001/klmnopqrst.png): file", stdout)
+        self.assertEqual(self.get_stored_files(), stored_files)
+        proof.refresh_from_db()
+        self.assertEqual(proof.file_path, "0001/abcdefghij.webp")
+        self.assertEqual(proof.image_thumb_path, "0001/abcdefghij.400.webp")
+        self.assertEqual(proof.mimetype, "image/webp")
+        self.assertEqual(proof.history.count(), history_count + 1)
+        other.refresh_from_db()
+        self.assertEqual(other.file_path, "0001/klmnopqrst.webp")
+
+    def test_include_webp_replacement_stopped(self):
+        # the thumbnail is replaced first: if it stops before replacing the
+        # image, the stored WebP is unchanged, and converted by the next run
+        image = Image.new("RGB", (800, 600), color="red")
+        exif = Image.Exif()
+        exif[0x010F] = "Camera maker"
+        image.info["exif"] = exif.tobytes()
+        proof = self.create_proof("0001/abcdefghij.webp", "image/webp", image)
+        content = (self.images_dir / proof.file_path).read_bytes()
+        history_count = proof.history.count()
+        replaced = []
+
+        def replace_thumbnail_only(src, dst):
+            if not str(dst).endswith(".400.webp"):
+                raise OSError("No space left on device")
+            replaced.append(str(dst))
+            os.rename(src, dst)
+
+        with patch(
+            "open_prices.proofs.management.commands.convert_proof_images_to_webp.os.replace",
+            side_effect=replace_thumbnail_only,
+        ):
+            result, stdout = self.call_command("--include-webp")
+        self.assertIn("1 skipped", result)
+        self.assertIn("OSError: No space left on device", stdout)
+        self.assertEqual(len(replaced), 1)
+        self.assertEqual((self.images_dir / proof.file_path).read_bytes(), content)
+        self.assertEqual(
+            self.get_stored_files(),
+            ["0001/abcdefghij.400.webp", "0001/abcdefghij.webp"],
+        )
+        self.assertEqual(proof.history.count(), history_count)
+        result, stdout = self.call_command("--include-webp")
+        self.assertIn("1 proofs converted", result)
+        self.assertEqual(proof.history.count(), history_count + 1)
+
+    def test_include_webp_file_error_during_check(self):
+        # a file that can't be read doesn't stop the command
+        image = Image.new("RGB", (100, 100))
+        proof_error = self.create_proof("0001/aaaaaaaaaa.webp", "image/webp", image)
+        proof_ok = self.create_proof("0001/bbbbbbbbbb.webp", "image/webp", image)
+
+        def is_clean_webp_error(file, file_size):
+            if file.name.endswith("aaaaaaaaaa.webp"):
+                raise OSError("Input/output error")
+            return True
+
+        with patch(
+            "open_prices.proofs.management.commands.convert_proof_images_to_webp.is_clean_webp",
+            side_effect=is_clean_webp_error,
+        ):
+            result, stdout = self.call_command("--include-webp")
+        self.assertIn("1 skipped", result)
+        self.assertIn("1 WebP left as is", result)
+        self.assertIn(
+            f"proof {proof_error.id} (0001/aaaaaaaaaa.webp): OSError: Input", stdout
+        )
+        self.assertIsNotNone(proof_ok)
