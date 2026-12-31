@@ -140,7 +140,8 @@ def is_clean_webp(file: BinaryIO, file_size: int) -> bool:
     made of image data (and a color profile). So without metadata (EXIF, XMP:
     GPS position...), animation, unknown data, or data after the image.
 
-    Only the headers of the chunks are read. See the WebP container format:
+    Only the headers of the chunks are read: data hidden inside the image
+    chunk itself is not detected (the image would have to be decoded). See the WebP container format:
     https://developers.google.com/speed/webp/docs/riff_container
     """
     file.seek(0)
@@ -151,19 +152,22 @@ def is_clean_webp(file: BinaryIO, file_size: int) -> bool:
     end = 8 + int.from_bytes(header[4:8], "little")
     if end != file_size:
         return False
+    max_chunk_count = max(map(len, proof_constants.IMAGE_WEBP_CLEAN_LAYOUT_LIST))
+    chunk_types = []
     position = 12
     while position < end:
         file.seek(position)
         chunk_header = file.read(8)
-        if (
-            len(chunk_header) < 8
-            or chunk_header[:4] not in proof_constants.IMAGE_WEBP_CLEAN_CHUNK_LIST
-        ):
+        if len(chunk_header) < 8 or len(chunk_types) == max_chunk_count:
             return False
+        chunk_types.append(chunk_header[:4])
         chunk_size = int.from_bytes(chunk_header[4:], "little")
         # chunks are padded to an even size
         position += 8 + chunk_size + chunk_size % 2
-    return position == end
+    return (
+        position == end
+        and tuple(chunk_types) in proof_constants.IMAGE_WEBP_CLEAN_LAYOUT_LIST
+    )
 
 
 def open_pdf_as_image(

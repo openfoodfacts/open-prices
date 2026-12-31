@@ -787,6 +787,9 @@ class ProofUploadApiTest(TestCase):
             ),
             ("data after the image", save_webp() + junk, (200, 100)),
             ("unknown chunk", add_chunk(save_webp(), b"JUNK", junk), (200, 100)),
+            # a known chunk, but not where it is expected
+            ("second image chunk", add_chunk(save_webp(), b"VP8 ", junk), (200, 100)),
+            ("color profile last", add_chunk(save_webp(), b"ICCP", junk), (200, 100)),
         ]:
             with self.subTest(name):
                 response = self.client.post(

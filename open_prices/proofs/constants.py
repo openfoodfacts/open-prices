@@ -23,9 +23,21 @@ IMAGE_FORMAT_EXTENSION_MIMETYPE = {
 # Max size of an uploaded image, checked before decoding it (RAM usage:
 # ~360 MB for an RGB image of this size). Above the 108 MP photos of some phones
 IMAGE_MAX_MEGAPIXELS = 120
-# WebP files only made of these chunks are stored as is: the others (EXIF &
-# XMP metadata, animation, unknown data) are converted like the other formats
-IMAGE_WEBP_CLEAN_CHUNK_LIST = [b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ICCP"]
+# WebP files made of exactly these chunks, in this order, are stored as is:
+# the image (VP8: lossy, VP8L: lossless), alone or in the extended format
+# (VP8X) with a color profile (ICCP) and/or transparency (ALPH, lossy only).
+# The others (EXIF & XMP metadata, animation, unknown or repeated chunks)
+# are converted like the other formats
+IMAGE_WEBP_CLEAN_LAYOUT_LIST = [
+    (b"VP8 ",),
+    (b"VP8L",),
+    (b"VP8X", b"VP8 "),
+    (b"VP8X", b"VP8L"),
+    (b"VP8X", b"ICCP", b"VP8 "),
+    (b"VP8X", b"ICCP", b"VP8L"),
+    (b"VP8X", b"ALPH", b"VP8 "),
+    (b"VP8X", b"ICCP", b"ALPH", b"VP8 "),
+]
 # Conversion to WebP
 IMAGE_WEBP_QUALITY = 80
 IMAGE_WEBP_MAX_SIZE = 16383  # max width & height of a WebP image
