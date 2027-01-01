@@ -191,7 +191,7 @@ def _create_proof_from_image(
         )
 
     # store the image (& its thumbnail)
-    file_path, mimetype, image_thumb_path = store_image(img, file)
+    file_path, mimetype, image_thumb_path = store_image(img)
     save_kwargs = {
         "file_path": file_path,
         "mimetype": mimetype,

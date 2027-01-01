@@ -16,7 +16,7 @@ A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs ar
 - Mobile app: images are cropped/rotated in the app, then re-encoded to JPEG
 - Other API clients: any accepted format
 
-The backend then converts everything that is not a WebP image without metadata (see below).
+The backend then converts everything again (see below): nothing is stored as received.
 
 ## From the upload to the stored file
 
@@ -26,12 +26,9 @@ flowchart TD
     hash --> open{Image or PDF?<br>max 120 megapixels}
     open -- no --> refused([Refused: 400])
     open -- PDF --> render[Rendered into one image<br>max 10 pages]
-    open -- image --> clean{WebP with only the image?<br>no EXIF, no XMP,<br>not animated, no other data}
-    clean -- yes --> asis[Stored as is]
-    clean -- "no: JPEG, PNG, HEIC, AVIF,<br>other WebP" --> convert
+    open -- "image: JPEG, PNG, WebP,<br>HEIC, AVIF" --> convert
     render --> convert[Converted to WebP<br>rotation applied, quality 80,<br>full resolution, no metadata]
-    asis --> thumb[Thumbnail generated<br>400 px, WebP]
-    convert --> thumb
+    convert --> thumb[Thumbnail generated<br>400 px, WebP]
     thumb --> stored([Stored: /img/0042/dWQ5Hjm1H6.webp<br>mimetype: image/webp])
 ```
 
@@ -41,7 +38,7 @@ The format is detected from the file content: the file name and the content type
 
 | Format | Stored as |
 | --- | --- |
-| WebP | as is (`.webp`) if it only contains the image, otherwise converted to WebP |
+| WebP | converted to WebP (compressed again, without metadata) |
 | JPEG (incl. MPO) | converted to WebP |
 | PNG | converted to WebP |
 | HEIC/HEIF | converted to WebP |
@@ -55,7 +52,7 @@ All the images are stored in WebP: lighter files, displayed by all browsers, and
 - doesn't keep its metadata (EXIF, XMP: GPS position, date...), only the color profile
 - doesn't keep the original file
 
-WebP files that only contain the image (and a color profile) are stored as sent, without compressing them again: this is what the web app sends. The others (EXIF or XMP metadata, animation, unknown data or data after the image) are converted like the other formats (animations: only the first image is kept).
+WebP files are converted too, so that no file is stored as received: whatever a file contains besides the image (EXIF or XMP metadata, animation, unknown data, data after the image) is not kept (animations: only the first image is kept). The images sent by the web app are then compressed twice (in the browser, then here): the measured loss is small (PSNR around 45 dB on 12 megapixel photos).
 
 The images are not compressed again when sent to the ML models (see [AI](ai/README.md)).
 

@@ -18,7 +18,7 @@ PROOF_FILE_HELP_TEXT = (
     f"or PDF (max {proof_constants.PDF_MAX_PAGE_COUNT} pages), "
     "its format is detected from its content. "
     "Everything is converted to WebP, without metadata "
-    "(WebP images without metadata are stored as is)."
+    "(the uploaded file is not stored as received)."
 )
 
 

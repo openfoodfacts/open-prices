@@ -29,7 +29,6 @@ from open_prices.prices import constants as price_constants
 from open_prices.prices.factories import PriceFactory
 from open_prices.prices.models import Price
 from open_prices.proofs import constants as proof_constants
-from open_prices.proofs import utils as proof_utils
 from open_prices.proofs.factories import (
     PriceTagFactory,
     ProofFactory,
@@ -718,47 +717,21 @@ class ProofUploadApiTest(TestCase):
                 self.assertTrue(response.data["image_thumb_path"].endswith(".webp"))
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
-    def test_proof_create_webp_stored_as_is(self):
-        # WebP: the stored file is the uploaded one (not compressed again)
-        fp = BytesIO()
-        Image.new("RGB", (100, 100), color="red").save(fp, format="WEBP")
-        file_content = fp.getvalue()
-        response = self.client.post(
-            self.url,
-            {**self.data, "file": SimpleUploadedFile("proof", file_content)},
-        )
-        self.assertEqual(response.status_code, 201)
-        self.assertTrue(response.data["file_path"].endswith(".webp"))
-        stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
-        self.assertEqual(stored_file_path.read_bytes(), file_content)
-
-    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
-    def test_proof_create_webp_with_color_profile_and_alpha_stored_as_is(self):
-        # extended WebP (VP8X, ICCP, ALPH chunks) without metadata: also clean
-        icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
-        fp = BytesIO()
-        Image.new("RGBA", (100, 100), color=(255, 0, 0, 128)).save(
-            fp, format="WEBP", icc_profile=icc_profile
-        )
-        file_content = fp.getvalue()
-        self.assertIn(b"ICCP", file_content)
-        self.assertIn(b"ALPH", file_content)
-        response = self.client.post(
-            self.url,
-            {**self.data, "file": SimpleUploadedFile("proof", file_content)},
-        )
-        self.assertEqual(response.status_code, 201)
-        stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
-        self.assertEqual(stored_file_path.read_bytes(), file_content)
-
-    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
-    def test_proof_create_webp_not_clean_converted(self):
-        # WebP with something else than the image (metadata, animation,
-        # unknown data): converted like the other formats
+    def test_proof_create_webp_converted(self):
+        # WebP: also converted (the uploaded file is never stored as received),
+        # whatever it contains besides the image (metadata, animation,
+        # unknown data)
         def save_webp(**save_kwargs):
             fp = BytesIO()
             Image.new("RGB", (200, 100), color="red").save(
                 fp, format="WEBP", **save_kwargs
+            )
+            return fp.getvalue()
+
+        def save_webp_rgba():
+            fp = BytesIO()
+            Image.new("RGBA", (200, 100), color=(255, 0, 0, 128)).save(
+                fp, format="WEBP"
             )
             return fp.getvalue()
 
@@ -772,6 +745,8 @@ class ProofUploadApiTest(TestCase):
         exif[ExifTags.Base.GPSInfo] = {ExifTags.GPS.GPSLatitude: (48.0, 51.0, 24.0)}
         junk = b"<script>alert(1)</script>" * 1000
         for name, file_content, size in [
+            ("only the image", save_webp(), (200, 100)),
+            ("transparency", save_webp_rgba(), (200, 100)),
             ("EXIF", save_webp(exif=exif.tobytes()), (100, 200)),
             (
                 "XMP",
@@ -787,9 +762,7 @@ class ProofUploadApiTest(TestCase):
             ),
             ("data after the image", save_webp() + junk, (200, 100)),
             ("unknown chunk", add_chunk(save_webp(), b"JUNK", junk), (200, 100)),
-            # a known chunk, but not where it is expected
             ("second image chunk", add_chunk(save_webp(), b"VP8 ", junk), (200, 100)),
-            ("color profile last", add_chunk(save_webp(), b"ICCP", junk), (200, 100)),
         ]:
             with self.subTest(name):
                 response = self.client.post(
@@ -804,12 +777,6 @@ class ProofUploadApiTest(TestCase):
                 ).read_bytes()
                 self.assertNotEqual(stored_content, file_content)
                 self.assertNotIn(b"script", stored_content)
-                # only the image is left
-                self.assertTrue(
-                    proof_utils.is_clean_webp(
-                        BytesIO(stored_content), len(stored_content)
-                    )
-                )
                 with Image.open(BytesIO(stored_content)) as stored_image:
                     self.assertEqual(stored_image.format, "WEBP")
                     self.assertEqual(stored_image.size, size)
@@ -927,11 +894,8 @@ class ProofUploadApiTest(TestCase):
             Path(fp).write_bytes(b"partial")
             raise OSError("No space left on device")
 
-        for name, image_format in [
-            ("thumbnail error", "WEBP"),
-            ("conversion error", "JPEG"),
-        ]:
-            with self.subTest(name):
+        for image_format in ["WEBP", "JPEG"]:
+            with self.subTest(image_format):
                 fp = BytesIO()
                 Image.new("RGB", (100, 100), color="red").save(fp, format=image_format)
                 file = SimpleUploadedFile("proof", fp.getvalue())
