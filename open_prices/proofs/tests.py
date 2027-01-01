@@ -96,7 +96,6 @@ from open_prices.proofs.utils import (
     convert_image,
     crop_image,
     generate_image_thumbnail_cv2,
-    is_clean_webp,
     match_category_price_tag_with_category_price,
     match_product_price_tag_with_product_price,
     match_proof_price_tags_with_prices,
@@ -3845,8 +3844,8 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
             self.assertEqual(img.format, "WEBP")
 
     def test_include_webp(self):
-        # stored WebP files: only converted if they contain something else
-        # than the image (metadata...), and only with --include-webp
+        # stored WebP files: only converted if they have metadata (EXIF,
+        # XMP) or an animation, and only with --include-webp
         image = Image.new("RGB", (800, 600), color="red")
         proof_clean = self.create_proof("0001/aaaaaaaaaa.webp", "image/webp", image)
         exif = Image.Exif()
@@ -3903,7 +3902,6 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         self.assertEqual(proof_exif.image_thumb_path, "0001/bbbbbbbbbb.400.webp")
         new_content = (self.images_dir / proof_exif.file_path).read_bytes()
         self.assertNotEqual(new_content, exif_content)
-        self.assertTrue(is_clean_webp(io.BytesIO(new_content), len(new_content)))
         with Image.open(proof_exif.file_path_full) as img:
             self.assertEqual(img.size, (600, 800))  # rotated
             self.assertEqual(len(img.getexif()), 0)
@@ -4018,14 +4016,14 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         proof_error = self.create_proof("0001/aaaaaaaaaa.webp", "image/webp", image)
         proof_ok = self.create_proof("0001/bbbbbbbbbb.webp", "image/webp", image)
 
-        def is_clean_webp_error(file, file_size):
-            if file.name.endswith("aaaaaaaaaa.webp"):
+        def has_webp_metadata_error(full_path):
+            if full_path.name == "aaaaaaaaaa.webp":
                 raise OSError("Input/output error")
-            return True
+            return False
 
         with patch(
-            "open_prices.proofs.management.commands.convert_proof_images_to_webp.is_clean_webp",
-            side_effect=is_clean_webp_error,
+            "open_prices.proofs.management.commands.convert_proof_images_to_webp.has_webp_metadata",
+            side_effect=has_webp_metadata_error,
         ):
             result, stdout = self.call_command("--include-webp")
         self.assertIn("1 skipped", result)

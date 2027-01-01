@@ -15,11 +15,11 @@ from open_prices.proofs.models import Proof
 from open_prices.proofs.utils import (
     generate_relative_path,
     generate_thumbnail,
-    is_clean_webp,
     save_image_as_webp,
 )
 
-WEBP_EXTENSION, WEBP_MIMETYPE = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE["WEBP"]
+WEBP_EXTENSION = proof_constants.IMAGE_WEBP_EXTENSION
+WEBP_MIMETYPE = proof_constants.IMAGE_WEBP_MIMETYPE
 # the formats of the stored images to convert (MPO: opened as JPEG first)
 SOURCE_FORMAT_LIST = ["JPEG", "PNG", "WEBP"]
 PROGRESS_EVERY = 100
@@ -38,14 +38,27 @@ def is_stored_webp(file_path: str) -> bool:
     return file_path.lower().endswith(WEBP_EXTENSION)
 
 
+def has_webp_metadata(full_path: Path) -> bool:
+    """EXIF or XMP metadata (GPS position...), or an animation: only what
+    Pillow sees (not unknown data, or data after the image)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        with Image.open(full_path, formats=["WEBP"]) as img:
+            return bool(
+                img.info.get("exif")
+                or img.info.get("xmp")
+                or getattr(img, "is_animated", False)
+            )
+
+
 def needs_conversion(file_path: str) -> bool:
-    """Stored WebP files are only converted if they contain something else
-    than the image (metadata...), like new uploads."""
+    """Stored WebP files (already compressed) are only converted if they
+    have metadata: the images converted by this command or at upload (which
+    converts all the WebP files since then) don't have any."""
     full_path = settings.IMAGES_DIR / file_path
     if not is_stored_webp(file_path) or not full_path.is_file():
         return True
-    with full_path.open("rb") as file:
-        return not is_clean_webp(file, full_path.stat().st_size)
+    return has_webp_metadata(full_path)
 
 
 def get_webp_paths(file_path: str) -> tuple[str, str]:
@@ -220,9 +233,9 @@ class Command(BaseCommand):
             "--include-webp",
             action="store_true",
             default=False,
-            help="Also convert the stored WebP files that contain something "
-            "else than the image (metadata, animation...). All the WebP "
-            "files are checked (after the other formats).",
+            help="Also convert the stored WebP files that have metadata "
+            "(EXIF, XMP) or an animation. All the WebP files are checked "
+            "(after the other formats).",
         )
 
     def handle(self, *args, **options) -> str:  # type: ignore
