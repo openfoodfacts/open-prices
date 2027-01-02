@@ -44,6 +44,12 @@ uv run python manage.py runserver 8001
 Open Prices now only supports docker compose v2 ( `docker compose` )
 :::
 
+Create the external Docker networks (only needed once) with
+
+```sh
+make create_external_networks
+```
+
 create the dockers with
 
 ```sh
