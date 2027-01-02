@@ -2,10 +2,6 @@
 
 A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs are images, uploaded by the web app, the mobile app or API clients.
 
-!!! info "Coming soon"
-
-    - conversion of every uploaded image to WebP in the backend: [#577](https://github.com/openfoodfacts/open-prices/issues/577)
-
 ## Upload
 
 - `POST /api/v1/proofs/upload` (and `POST /api/v1/proofs/drafts/upload` for draft receipts)
@@ -18,7 +14,9 @@ A `Proof` is the source evidence of prices (see [Core](core.md)). Most proofs ar
 
 - Web app: images are compressed & converted to WebP in the browser before the upload (quality 0.8, full resolution, EXIF data not kept). HEIC images can't be converted outside Safari: see [open-prices-frontend#1346](https://github.com/openfoodfacts/open-prices-frontend/issues/1346)
 - Mobile app: images are cropped/rotated in the app, then re-encoded to JPEG
-- Other API clients: the file is stored as sent (if in an accepted format)
+- Other API clients: any accepted format
+
+The backend then converts everything that is not WebP (see below).
 
 ## Accepted formats
 
@@ -26,17 +24,23 @@ The format is detected from the file content: the file name and the content type
 
 | Format | Stored as |
 | --- | --- |
-| JPEG (incl. MPO) | as is (`.jpg`) |
-| PNG | as is (`.png`) |
 | WebP | as is (`.webp`) |
+| JPEG (incl. MPO) | converted to WebP |
+| PNG | converted to WebP |
 | HEIC/HEIF | converted to WebP |
 | AVIF | converted to WebP |
 | PDF (max 10 pages) | converted to WebP |
 
-HEIC/HEIF and AVIF images are not displayed by all browsers, so they are converted to WebP:
+All the images are stored in WebP: lighter files, displayed by all browsers, and without the metadata of the original photo (the files are public). The conversion (see [#577](https://github.com/openfoodfacts/open-prices/issues/577)):
 
-- the image is rotated according to its EXIF orientation
-- its metadata (EXIF, XMP: GPS position, date...) is not kept, only the color profile
+- uses quality 80, and keeps the full resolution (up to the max size of a WebP image: 16383 pixels per side, bigger images are resized)
+- rotates the image according to its EXIF orientation
+- doesn't keep its metadata (EXIF, XMP: GPS position, date...), only the color profile
+- doesn't keep the original file
+
+WebP files are stored as sent (the web app already compresses them): their metadata, if any, is kept.
+
+The images are not compressed again when sent to the ML models (see [AI](ai/README.md)).
 
 PDFs (ex: receipts received by email) are accepted for all proof types, and rendered into a single WebP image:
 

@@ -102,16 +102,29 @@ def save_image_as_webp(img: Image.Image, file_full_path: Path) -> Image.Image:
     # is not kept). To use it later (ex: suggest a location from the GPS
     # position, or the date), extract it before (img.getexif()) and store it
     # in a private field: never in the stored image, which is public.
-    icc_profile = img.info.get("icc_profile")
     image = ImageOps.exif_transpose(img)
-    if image.mode not in ("RGB", "RGBA"):
-        image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+    # the color profile describes the pixels of the original mode: not kept
+    # if the mode changes (ex: grayscale or CMYK profile on RGB pixels)
+    icc_profile = img.info.get("icc_profile") if image.mode in ("RGB", "RGBA") else None
+    if image.mode.startswith("I"):
+        # 16-bit grayscale (ex: PNG): scaled to 8 bits (values above 255 are
+        # clipped by convert(): the image would be almost white)
+        image = image.point(lambda value: value * (1 / 257)).convert("L")
+    # RGBA: also for RGB images with a transparent color (ex: PNG)
+    mode = "RGBA" if image.has_transparency_data else "RGB"
+    if image.mode != mode:
+        image = image.convert(mode)
     # only resized if bigger than the max size of a WebP image
     image.thumbnail(
         (proof_constants.IMAGE_WEBP_MAX_SIZE, proof_constants.IMAGE_WEBP_MAX_SIZE),
         Image.Resampling.LANCZOS,
     )
     save_kwargs = {"icc_profile": icc_profile} if icc_profile else {}
+    if (
+        image.width * image.height
+        > proof_constants.IMAGE_WEBP_FAST_METHOD_MIN_MEGAPIXELS * 1_000_000
+    ):
+        save_kwargs["method"] = proof_constants.IMAGE_WEBP_FAST_METHOD
     image.save(
         file_full_path,
         format="WEBP",
@@ -241,8 +254,8 @@ def store_image(
     """
     Create a file in the images directory with a random name and the
     correct extension (detected from the image content), and its thumbnail.
-    Images in a format not displayed by all browsers (HEIC, AVIF) and
-    rendered PDFs are converted to WebP.
+    All the images are stored in WebP: the other formats (JPEG, PNG, HEIC,
+    AVIF) and rendered PDFs are converted (see save_image_as_webp).
 
     :param img: the uploaded image, already decoded (see open_image)
     :param file: the uploaded file (stored as is if not converted)

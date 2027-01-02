@@ -19,7 +19,7 @@ from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
 from freezegun import freeze_time
-from PIL import ExifTags, Image
+from PIL import ExifTags, Image, ImageCms, ImageColor
 
 from open_prices.locations import constants as location_constants
 from open_prices.locations.factories import LocationFactory
@@ -691,16 +691,11 @@ class ProofUploadApiTest(TestCase):
             save_all=True,
             append_images=[Image.new("RGB", (100, 100), color="green")],
         )
-        for file_name, file_content, content_type, extension, mimetype in [
-            ("proof.html", png_content("red"), "text/html", ".png", "image/png"),
-            (
-                "proof",
-                png_content("yellow"),
-                "application/octet-stream",
-                ".png",
-                "image/png",
-            ),
-            ("proof.jpg", mpo_fp.getvalue(), "image/jpeg", ".jpg", "image/jpeg"),
+        for file_name, file_content, content_type, image_format in [
+            ("proof.html", png_content("red"), "text/html", "PNG"),
+            ("proof", png_content("yellow"), "application/octet-stream", "PNG"),
+            ("proof.png", mpo_fp.getvalue(), "image/png", "MPO"),
+            ("proof.jpg", create_fake_image("green").read(), "image/jpeg", "WEBP"),
         ]:
             with self.subTest(file_name=file_name, content_type=content_type):
                 response = self.client.post(
@@ -712,31 +707,29 @@ class ProofUploadApiTest(TestCase):
                         ),
                     },
                 )
+                # the format detected is the one of the content
+                with Image.open(BytesIO(file_content)) as image:
+                    self.assertEqual(image.format, image_format)
                 self.assertEqual(response.status_code, 201)
-                self.assertTrue(response.data["file_path"].endswith(extension))
-                self.assertEqual(response.data["mimetype"], mimetype)
-                self.assertTrue(response.data["image_thumb_path"].endswith(extension))
+                # all the images are stored in WebP
+                self.assertTrue(response.data["file_path"].endswith(".webp"))
+                self.assertEqual(response.data["mimetype"], "image/webp")
+                self.assertTrue(response.data["image_thumb_path"].endswith(".webp"))
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
-    def test_proof_create_stored_as_is(self):
-        # JPEG, PNG & WebP: the stored file is the uploaded one
-        for image_format, extension in [
-            ("JPEG", ".jpg"),
-            ("PNG", ".png"),
-            ("WEBP", ".webp"),
-        ]:
-            with self.subTest(image_format=image_format):
-                fp = BytesIO()
-                Image.new("RGB", (100, 100), color="red").save(fp, format=image_format)
-                file_content = fp.getvalue()
-                response = self.client.post(
-                    self.url,
-                    {**self.data, "file": SimpleUploadedFile("proof", file_content)},
-                )
-                self.assertEqual(response.status_code, 201)
-                self.assertTrue(response.data["file_path"].endswith(extension))
-                stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
-                self.assertEqual(stored_file_path.read_bytes(), file_content)
+    def test_proof_create_webp_stored_as_is(self):
+        # WebP: the stored file is the uploaded one (not compressed again)
+        fp = BytesIO()
+        Image.new("RGB", (100, 100), color="red").save(fp, format="WEBP")
+        file_content = fp.getvalue()
+        response = self.client.post(
+            self.url,
+            {**self.data, "file": SimpleUploadedFile("proof", file_content)},
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data["file_path"].endswith(".webp"))
+        stored_file_path = settings.IMAGES_DIR / response.data["file_path"]
+        self.assertEqual(stored_file_path.read_bytes(), file_content)
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_image_too_large(self):
@@ -838,8 +831,8 @@ class ProofUploadApiTest(TestCase):
             raise OSError("No space left on device")
 
         for name, image_format in [
-            ("thumbnail error", "JPEG"),
-            ("conversion error", "HEIF"),
+            ("thumbnail error", "WEBP"),
+            ("conversion error", "JPEG"),
         ]:
             with self.subTest(name):
                 fp = BytesIO()
@@ -855,18 +848,28 @@ class ProofUploadApiTest(TestCase):
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_converted_to_webp(self):
-        # HEIC & AVIF: not displayed by all browsers, converted to WebP
+        # all the formats but WebP are converted to WebP
         # (rotated according to the EXIF orientation, without the EXIF data)
         exif = Image.Exif()
         exif[ExifTags.Base.Orientation] = 6  # rotated 90°
         exif[ExifTags.Base.GPSInfo] = {ExifTags.GPS.GPSLatitude: (48.0, 51.0, 24.0)}
-        for image_format, color in [("HEIF", "red"), ("AVIF", "blue")]:
+        xmp = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>'
+        for image_format, color, has_xmp in [
+            ("JPEG", "green", True),
+            ("PNG", "yellow", False),  # XMP not written by Pillow
+            ("HEIF", "red", True),
+            ("AVIF", "blue", True),
+        ]:
             with self.subTest(image_format=image_format):
                 fp = BytesIO()
                 Image.new("RGB", (200, 100), color=color).save(
-                    fp, format=image_format, exif=exif.tobytes()
+                    fp, format=image_format, exif=exif.tobytes(), xmp=xmp
                 )
                 file_content = fp.getvalue()
+                # the uploaded file has EXIF (GPS position) & XMP data
+                with Image.open(BytesIO(file_content)) as uploaded_image:
+                    self.assertIn(ExifTags.Base.GPSInfo, uploaded_image.getexif())
+                    self.assertEqual("xmp" in uploaded_image.info, has_xmp)
                 response = self.client.post(
                     self.url,
                     {
@@ -887,6 +890,14 @@ class ProofUploadApiTest(TestCase):
                     self.assertEqual(stored_image.format, "WEBP")
                     self.assertEqual(stored_image.size, (100, 200))
                     self.assertEqual(dict(stored_image.getexif()), {})
+                    self.assertNotIn("xmp", stored_image.info)
+                    # same color (lossy compression: close enough)
+                    for stored, expected in zip(
+                        stored_image.convert("RGB").getpixel((50, 100)),
+                        ImageColor.getrgb(color),
+                        strict=True,
+                    ):
+                        self.assertAlmostEqual(stored, expected, delta=10)
                 # the MD5 hash is the one of the uploaded file (duplicate detection)
                 self.assertEqual(
                     Proof.objects.get(id=response.data["id"]).image_md5_hash,
@@ -905,6 +916,105 @@ class ProofUploadApiTest(TestCase):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.data.get("detail"), "duplicate")
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_transparency_and_size(self):
+        # PNG with transparency (ex: screenshot): kept, at full resolution
+        fp = BytesIO()
+        Image.new("RGBA", (3000, 20), color=(255, 0, 0, 0)).save(fp, format="PNG")
+        response = self.client.post(
+            self.url, {**self.data, "file": SimpleUploadedFile("proof", fp.getvalue())}
+        )
+        self.assertEqual(response.status_code, 201)
+        with Image.open(settings.IMAGES_DIR / response.data["file_path"]) as image:
+            self.assertEqual(image.format, "WEBP")
+            self.assertEqual(image.size, (3000, 20))
+            self.assertEqual(image.mode, "RGBA")
+            self.assertEqual(image.getpixel((10, 10))[3], 0)
+
+    def upload_and_open_stored_image(self, image, image_format, **save_kwargs):
+        fp = BytesIO()
+        image.save(fp, format=image_format, **save_kwargs)
+        response = self.client.post(
+            self.url, {**self.data, "file": SimpleUploadedFile("proof", fp.getvalue())}
+        )
+        self.assertEqual(response.status_code, 201)
+        stored_image = Image.open(settings.IMAGES_DIR / response.data["file_path"])
+        self.addCleanup(stored_image.close)
+        return stored_image
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_16_bit_grayscale(self):
+        # 16-bit grayscale PNG (ex: scan): scaled to 8 bits (not clipped at 255)
+        pixels = np.repeat(np.array([0, 32768, 65535], dtype=np.uint16), 10)
+        image = Image.fromarray(np.tile(pixels, (10, 1)))
+        self.assertEqual(image.mode, "I;16")
+        stored_image = self.upload_and_open_stored_image(image, "PNG")
+        self.assertEqual(stored_image.mode, "RGB")
+        for x, expected in [(5, 0), (15, 127), (25, 255)]:
+            for value in stored_image.getpixel((x, 5)):
+                self.assertAlmostEqual(value, expected, delta=10)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_transparent_color(self):
+        # RGB PNG with a transparent color (no alpha channel): kept transparent
+        image = Image.new("RGB", (20, 10), color=(255, 0, 255))
+        image.paste((0, 255, 0), (10, 0, 20, 10))
+        stored_image = self.upload_and_open_stored_image(
+            image, "PNG", transparency=(255, 0, 255)
+        )
+        self.assertEqual(stored_image.mode, "RGBA")
+        self.assertEqual(stored_image.getpixel((5, 5))[3], 0)
+        self.assertEqual(stored_image.getpixel((15, 5))[3], 255)
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_color_profile(self):
+        # the color profile is only kept if the pixels are not converted
+        # (a grayscale profile doesn't describe RGB pixels)
+        icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        for mode, kept in [("RGB", True), ("L", False), ("CMYK", False)]:
+            with self.subTest(mode=mode):
+                stored_image = self.upload_and_open_stored_image(
+                    Image.new(mode, (20, 10)), "JPEG", icc_profile=icc_profile
+                )
+                self.assertEqual(stored_image.mode, "RGB")
+                self.assertEqual(
+                    stored_image.info.get("icc_profile"), icc_profile if kept else None
+                )
+
+    @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
+    def test_proof_create_converted_to_webp_method(self):
+        # huge images are converted with a faster compression method
+        fp = BytesIO()
+        Image.new("RGB", (200, 100), color="red").save(fp, format="JPEG")
+        for min_megapixels, method in [
+            (proof_constants.IMAGE_WEBP_FAST_METHOD_MIN_MEGAPIXELS, None),
+            (0.01, proof_constants.IMAGE_WEBP_FAST_METHOD),  # 200x100 = 0.02 MP
+        ]:
+            with self.subTest(min_megapixels=min_megapixels):
+                with (
+                    patch.object(
+                        proof_constants,
+                        "IMAGE_WEBP_FAST_METHOD_MIN_MEGAPIXELS",
+                        min_megapixels,
+                    ),
+                    patch.object(
+                        Image.Image, "save", autospec=True, side_effect=Image.Image.save
+                    ) as mock_save,
+                ):
+                    response = self.client.post(
+                        self.url,
+                        {
+                            **self.data,
+                            "date": f"2024-01-0{1 if method else 2}",
+                            "file": SimpleUploadedFile("proof", fp.getvalue()),
+                        },
+                    )
+                self.assertEqual(response.status_code, 201)
+                # 1st save: the image (2nd: its thumbnail)
+                save_kwargs = mock_save.call_args_list[0].kwargs
+                self.assertEqual(save_kwargs["format"], "WEBP")
+                self.assertEqual(save_kwargs.get("method"), method)
 
     @override_settings(IMAGES_DIR=Path(tempfile.mkdtemp()))
     def test_proof_create_pdf_converted_to_webp(self):
@@ -1050,10 +1160,10 @@ class ProofUploadApiTest(TestCase):
         jpeg_fp = BytesIO()
         Image.new("RGB", (100, 100), color="red").save(jpeg_fp, format="JPEG")
         pdf_content = create_fake_pdf([(595, 842)])
-        for name, file_content, mimetype in [
-            ("bytes before the PDF header", b"\r\n" + pdf_content, "image/webp"),
+        for name, file_content, image_size in [
+            ("bytes before the PDF header", b"\r\n" + pdf_content, (1653, 2339)),
             # also readable as a PDF, but it's an image
-            ("JPEG + PDF", jpeg_fp.getvalue() + pdf_content, "image/jpeg"),
+            ("JPEG + PDF", jpeg_fp.getvalue() + pdf_content, (100, 100)),
         ]:
             with self.subTest(name):
                 response = self.client.post(
@@ -1064,7 +1174,10 @@ class ProofUploadApiTest(TestCase):
                     },
                 )
                 self.assertEqual(response.status_code, 201)
-                self.assertEqual(response.data["mimetype"], mimetype)
+                with Image.open(
+                    settings.IMAGES_DIR / response.data["file_path"]
+                ) as stored_image:
+                    self.assertEqual(stored_image.size, image_size)
 
     def test_proof_create_with_app_name(self):
         for params, image_color, result in [
