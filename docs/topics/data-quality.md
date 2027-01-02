@@ -61,9 +61,3 @@ Two management commands are available (not scheduled, run with `make cli args='<
 
 - `compute_missing_image_hash`: compute the image hash of older proofs that don't have it yet
 - `remove_duplicate_proofs`: for proofs with the same owner, date, type, location and image hash, keep the one with the lowest ID, move the prices of the other proofs to it, and delete them. Dry run by default, use `--apply` to delete
-
-### Image format (manual)
-
-New uploads are stored in WebP (see [Proofs](proofs.md)). For the images stored before:
-
-- `convert_proof_images_to_webp`: convert the JPEG & PNG images of the existing proofs (drafts excluded) to WebP, with the same settings as new uploads, and generate their thumbnails again. The old files are deleted (a history entry is added to the proof: the previous one holds the old path). PNG first (the biggest files). Use `--dry-run` to only count them, and `--limit` to convert a few. With `--include-webp`, the stored WebP files are also checked (after the other formats), and the ones with metadata (EXIF, XMP) or an animation are replaced. It also deletes the old files left by a run stopped right after converting a proof. It can be stopped and run again: only the remaining proofs are converted, and the files that can't be converted (missing, broken, not an image) are listed and left as is. A proof whose old paths were saved back by an update running during its conversion is repaired by the next run
