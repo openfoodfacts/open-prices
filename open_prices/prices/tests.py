@@ -806,12 +806,27 @@ class PriceModelSaveTest(TransactionTestCase):
     def test_price_date_validation(self):
         for DATE_OK in [None, "2024-01-01"]:
             PriceFactory(date=DATE_OK)
-        for DATE_NOT_OK in ["3000-01-01", "01-01-2000"]:
-            self.assertRaises(ValidationError, PriceFactory, date=DATE_NOT_OK)
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(date="3000-01-01")
+        self.assertEqual(
+            cm.exception.message_dict,
+            {"date": ["Should not be in the future"]},
+        )
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(date="01-01-2000")
+        self.assertIn(
+            "Parsing error. Expected format: YYYY-MM-DD",
+            cm.exception.message_dict["date"],
+        )
         with freeze_time("2025-01-01"):
             PriceFactory(date="2025-01-01")
             PriceFactory(date="2025-01-02")
-            self.assertRaises(ValidationError, PriceFactory, date="2025-01-03")
+            with self.assertRaises(ValidationError) as cm:
+                PriceFactory(date="2025-01-03")
+            self.assertEqual(
+                cm.exception.message_dict,
+                {"date": ["Should not be in the future"]},
+            )
 
     def test_price_location_validation(self):
         location_osm = LocationFactory()
@@ -831,6 +846,15 @@ class PriceModelSaveTest(TransactionTestCase):
                 location_osm_id=LOCATION_OSM_ID_NOT_OK,
                 location_osm_type=location_constants.OSM_TYPE_NODE,
             )
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(
+                location_osm_id=None,
+                location_osm_type=location_constants.OSM_TYPE_NODE,
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {"location_osm_id": ["Should be set if `location_osm_type` is filled"]},
+        )
         # location_osm_type
         for LOCATION_OSM_TYPE_OK in location_constants.OSM_TYPE_OK_LIST:
             PriceFactory(
@@ -843,27 +867,68 @@ class PriceModelSaveTest(TransactionTestCase):
                 location_osm_id=652825274,
                 location_osm_type=LOCATION_OSM_TYPE_NOT_OK,
             )
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(
+                location_osm_id=652825274,
+                location_osm_type=None,
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {"location_osm_type": ["Should be set if `location_osm_id` is filled"]},
+        )
         # location_id unknown
-        self.assertRaises(
-            ValidationError,
-            PriceFactory,
-            location_id=999,
-            location_osm_id=None,
-            location_osm_type=None,
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(
+                location_id=999,
+                location_osm_id=None,
+                location_osm_type=None,
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {
+                "location": [
+                    "Location instance with id 999 is not a valid choice.",
+                    "Location not found",
+                ]
+            },
         )
         # cannot mix location_id & location_osm_id/type
-        self.assertRaises(
-            ValidationError,
-            PriceFactory,
-            location_id=location_osm.id,
-            location_osm_id=None,  # needed
-            location_osm_type=None,  # needed
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(
+                location_id=location_osm.id,
+                location_osm_id=None,  # needed
+                location_osm_type=None,  # needed
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {
+                "location": [
+                    f"Location location_osm_id ({location_osm.osm_id}) does not match the price location_osm_id (None)",
+                    f"Location location_osm_type ({location_osm.osm_type}) does not match the price location_osm_type (None)",
+                ]
+            },
         )
-        self.assertRaises(
-            ValidationError,
-            PriceFactory,
-            location_id=location_online.id,
-            location_osm_id=LOCATION_OSM_ID_OK,  # should be None
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(
+                location_id=location_online.id,
+                location_osm_id=LOCATION_OSM_ID_OK,  # should be None
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {"location_osm_id": ["Can only be set if location type is OSM"]},
+        )
+        with self.assertRaises(ValidationError) as cm:
+            PriceFactory(
+                location_id=location_online.id,
+                location_osm_id=LOCATION_OSM_ID_OK,  # should be None
+                location_osm_type=location_constants.OSM_TYPE_NODE,  # should be None
+            )
+        self.assertEqual(
+            cm.exception.message_dict,
+            {
+                "location_osm_id": ["Can only be set if location type is OSM"],
+                "location_osm_type": ["Can only be set if location type is OSM"],
+            },
         )
         # location_id ok
         PriceFactory(
