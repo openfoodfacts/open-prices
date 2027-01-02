@@ -93,6 +93,7 @@ from open_prices.proofs.models import (
 )
 from open_prices.proofs.utils import (
     compute_file_md5,
+    convert_image,
     crop_image,
     generate_image_thumbnail_cv2,
     match_category_price_tag_with_category_price,
@@ -1425,6 +1426,27 @@ class MLModelTest(TestCase):
                 "MINIMAL",
             )
 
+    def test_extract_from_price_tag_image_not_compressed_again(self):
+        # a noisy image: changed by any lossy compression
+        image = np.random.default_rng(0).integers(
+            0, 256, size=(300, 2000, 3), dtype=np.uint8
+        )
+        with unittest.mock.patch(
+            "open_prices.proofs.ml.price_tags.genai.Client"
+        ) as mock_client_class:
+            mock_client = mock_client_class.return_value.__enter__.return_value
+            extract_from_price_tag(image)
+        image_part = mock_client.models.generate_content.call_args.kwargs["contents"][1]
+        sent_image = cv2.imdecode(
+            np.frombuffer(image_part.inline_data.data, dtype=np.uint8),
+            cv2.IMREAD_COLOR,
+        )
+        # resized (max 1024), then sent in lossless WebP
+        self.assertEqual(sent_image.shape[:2], (153, 1024))
+        self.assertTrue(
+            np.array_equal(sent_image, generate_image_thumbnail_cv2(image, 1024))
+        )
+
     def test_run_and_save_price_tag_extraction(self):
         ProductFactory(code="3017620422003")
         label = Label(
@@ -2440,6 +2462,21 @@ class ExtractFromReceiptTest(TestCase):
         self.assertIsNone(image_part.media_resolution)
         self.assertIsNone(data["image_media_resolution"])
 
+    def test_extract_from_receipt_image_not_compressed_again(self):
+        # a noisy image: changed by any lossy compression
+        rng = np.random.default_rng(0)
+        for height, width in [(300, 200), (3000, 2000)]:
+            with self.subTest(height=height, width=width):
+                image = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+                data, image_part, sent_image = self.extract(image)
+                # resized if needed, then sent in lossless WebP
+                self.assertTrue(
+                    np.array_equal(
+                        sent_image,
+                        generate_image_thumbnail_cv2(image, RECEIPT_IMAGE_MAX_SIZE),
+                    )
+                )
+
 
 class RunAndSaveReceiptExtractionPredictionTest(TestCase):
     def setUp(self):
@@ -3212,6 +3249,36 @@ class GenerateImageThumbnailCv2Test(TestCase):
         result = generate_image_thumbnail_cv2(image, max_size=200)
         self.assertEqual(result.shape[0], 133)
         self.assertEqual(result.shape[1], 200)
+
+
+class ConvertImageTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        # a noisy image: changed by any lossy compression
+        cls.image = np.random.default_rng(0).integers(
+            0, 256, size=(100, 150, 3), dtype=np.uint8
+        )
+
+    def decode(self, image_bytes):
+        return cv2.imdecode(
+            np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR
+        )
+
+    def test_convert_image_lossless(self):
+        image_bytes = convert_image(self.image, format="webp", lossless=True)
+        self.assertEqual(image_bytes[8:12], b"WEBP")
+        self.assertTrue(np.array_equal(self.decode(image_bytes), self.image))
+        # lossy
+        for format, quality in [("webp", 80), ("webp", 100), ("jpeg", 100)]:
+            with self.subTest(format=format, quality=quality):
+                image_bytes = convert_image(self.image, format=format, quality=quality)
+                decoded_image = self.decode(image_bytes)
+                self.assertEqual(decoded_image.shape, self.image.shape)
+                self.assertFalse(np.array_equal(decoded_image, self.image))
+
+    def test_convert_image_lossless_jpeg(self):
+        with self.assertRaises(ValueError):
+            convert_image(self.image, format="jpeg", lossless=True)
 
 
 class TestSaveAnonymizedReceipt(unittest.TestCase):

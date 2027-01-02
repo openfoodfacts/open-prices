@@ -687,17 +687,26 @@ def generate_image_thumbnail_cv2(
 
 
 def convert_image(
-    image: np.ndarray, format: Literal["jpeg", "webp"] = "jpeg", quality: int = 100
+    image: np.ndarray,
+    format: Literal["jpeg", "webp"] = "jpeg",
+    quality: int = 100,
+    lossless: bool = False,
 ) -> bytes:
     """Convert an OpenCV image (NumPy array, BGR) to either JPEG or WebP format.
 
     :param image: the image to convert, as a numpy array in BGR format
     :param format: the format to convert to, either "jpeg" or "webp"
     :param quality: the quality of the JPEG or WebP image (0-100)
+    :param lossless: keep the pixels as is (WebP only, quality is ignored)
     :return: the image in JPEG or WebP format as bytes
     """
+    if lossless and format != "webp":
+        raise ValueError("Lossless conversion is only available for WebP")
     if format == "jpeg":
         params = [cv2.IMWRITE_JPEG_QUALITY, quality]
+    elif lossless:
+        # OpenCV: a WebP quality above 100 means lossless
+        params = [cv2.IMWRITE_WEBP_QUALITY, 101]
     else:
         params = [cv2.IMWRITE_WEBP_QUALITY, quality]
     success, buffer = cv2.imencode(f".{format}", image, params)

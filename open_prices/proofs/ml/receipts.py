@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 RECEIPT_SCHEMA_VERSION = "2.2"
 
 # Gemini model max payload size is 20MB: to prevent the payload from being too
-# large, we resize the images before upload.
+# large, we resize the images before upload (a resized image, in lossless WebP:
+# ~2.5 MB for a photo).
 # Receipts are often long & narrow: with a smaller image (ex: 1024), the text
 # becomes too small to read (missing items, wrong dates & totals).
 # Note: the number of input tokens doesn't depend on the image size, but on the
@@ -263,7 +264,9 @@ def extract_from_receipt(image: np.ndarray) -> JSONType | None:
                 prompt,
                 genai.types.Part(
                     inline_data=genai.types.Blob(
-                        data=convert_image(image, format="webp", quality=80),
+                        # lossless: the text of a receipt is small, and the
+                        # proof image was already compressed
+                        data=convert_image(image, format="webp", lossless=True),
                         mime_type="image/webp",
                     ),
                     media_resolution=(
