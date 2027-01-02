@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.128.0](https://github.com/openfoodfacts/open-prices/compare/v1.127.0...v1.128.0) (2027-01-02)
+
+
+### Features
+
+* **Proofs:** API: upload: convert JPEG & PNG images to WebP (without their metadata) ([#1825](https://github.com/openfoodfacts/open-prices/issues/1825)) ([c163deb](https://github.com/openfoodfacts/open-prices/commit/c163deb22248d1514d1437454c6c0bdced855097))
+* **Proofs:** API: upload: convert WebP images too (nothing is stored as received) ([#1834](https://github.com/openfoodfacts/open-prices/issues/1834)) ([9e70bd0](https://github.com/openfoodfacts/open-prices/commit/9e70bd07208454f51da5f7098d939141ac8a1a87))
+* **Proofs:** command to convert the existing JPEG & PNG images to WebP ([#1827](https://github.com/openfoodfacts/open-prices/issues/1827)) ([3bec135](https://github.com/openfoodfacts/open-prices/commit/3bec1357483e295f29a792e5bdb17ce6a2a7ce43))
+
+
+### Bug Fixes
+
+* **Proofs:** ML: send images to Gemini without compressing them again ([#1822](https://github.com/openfoodfacts/open-prices/issues/1822)) ([c5cf3a3](https://github.com/openfoodfacts/open-prices/commit/c5cf3a3551bfd05a903f239ef11ed724d6293584))
+
 ## [1.127.0](https://github.com/openfoodfacts/open-prices/compare/v1.126.1...v1.127.0) (2026-12-29)
 
 
