@@ -3784,6 +3784,15 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         stored_files = self.get_stored_files()
         webp_content = (self.images_dir / proof_webp.file_path).read_bytes()
 
+        # dry run: same checks, they are not counted as proofs to convert
+        # (but the truncated image: the images are not decoded)
+        result, stdout = self.call_command("--dry-run")
+        self.assertIn("Dry run: 1 proofs to convert", result)
+        self.assertIn("3 skipped", result)
+        self.assertIn(
+            f"proof {proof_json.id} (0001/bbbbbbbbbb.json): not a JPEG", stdout
+        )
+
         result, stdout = self.call_command()
 
         self.assertIn("0 proofs converted", result)
@@ -3813,7 +3822,9 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         )
         stored_files = self.get_stored_files()
 
-        def change_proof(*args, **kwargs):
+        def change_proof(image, *args, **kwargs):
+            # the temporary thumbnail is written, like generate_thumbnail does
+            image.save(self.images_dir / "0001/abcdefghij.tmp.400.webp")
             Proof.all_objects.filter(id=proof.id).update(file_path="0001/other.webp")
             return "0001/abcdefghij.tmp.400.webp"
 
@@ -3823,7 +3834,8 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         ):
             result, stdout = self.call_command()
         self.assertIn("1 skipped", result)
-        # the old files are kept, the new one is removed
+        self.assertIn("proof changed or deleted during the conversion", stdout)
+        # the old files are kept, the new ones are removed
         self.assertEqual(self.get_stored_files(), stored_files)
         proof.refresh_from_db()
         self.assertEqual(proof.file_path, "0001/other.webp")
@@ -4015,10 +4027,14 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
         image = Image.new("RGB", (100, 100))
         proof_error = self.create_proof("0001/aaaaaaaaaa.webp", "image/webp", image)
         proof_ok = self.create_proof("0001/bbbbbbbbbb.webp", "image/webp", image)
+        # not an OSError (ex: image above Pillow's limit)
+        proof_too_big = self.create_proof("0001/cccccccccc.webp", "image/webp", image)
 
         def has_webp_metadata_error(full_path):
             if full_path.name == "aaaaaaaaaa.webp":
                 raise OSError("Input/output error")
+            if full_path.name == "cccccccccc.webp":
+                raise Image.DecompressionBombError("Image size exceeds limit")
             return False
 
         with patch(
@@ -4026,9 +4042,69 @@ class ConvertProofImagesToWebpCommandTest(TestCase):
             side_effect=has_webp_metadata_error,
         ):
             result, stdout = self.call_command("--include-webp")
-        self.assertIn("1 skipped", result)
+        self.assertIn("2 skipped", result)
         self.assertIn("1 WebP left as is", result)
         self.assertIn(
             f"proof {proof_error.id} (0001/aaaaaaaaaa.webp): OSError: Input", stdout
         )
+        self.assertIn(
+            f"proof {proof_too_big.id} (0001/cccccccccc.webp): "
+            "DecompressionBombError: Image size",
+            stdout,
+        )
         self.assertIsNotNone(proof_ok)
+
+    def test_old_file_not_deleted(self):
+        # the proof is converted, the old files that can't be deleted are listed
+        proof = self.create_proof(
+            "0001/abcdefghij.jpg", "image/jpeg", Image.new("RGB", (100, 100))
+        )
+        unlink = Path.unlink
+
+        def unlink_error(path, *args, **kwargs):
+            if path.suffix == ".jpg":
+                raise PermissionError("Permission denied")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", autospec=True, side_effect=unlink_error):
+            result, stdout = self.call_command()
+        self.assertIn("1 proofs converted", result)
+        self.assertIn("0 skipped", result)
+        self.assertIn(f"Old file not deleted: proof {proof.id}: ", stdout)
+        self.assertIn("abcdefghij.jpg: PermissionError: Permission denied", stdout)
+        self.assertIn("abcdefghij.400.jpg: PermissionError: Permission", stdout)
+        proof.refresh_from_db()
+        self.assertEqual(proof.file_path, "0001/abcdefghij.webp")
+
+    def test_include_webp_deletes_old_files_left(self):
+        # the command was stopped after updating the proof, before deleting
+        # its old files: deleted when the WebP files are checked
+        image = Image.new("RGB", (100, 100))
+        proof = self.create_proof("0001/abcdefghij.webp", "image/webp", image)
+        for name in ["abcdefghij.png", "abcdefghij.400.png"]:
+            image.save(self.images_dir / "0001" / name)
+        # not deleted: the image of another proof
+        self.create_proof("0001/klmnopqrst.webp", "image/webp", image)
+        other = self.create_proof("0001/klmnopqrst.jpg", "image/jpeg", image)
+        stored_files = self.get_stored_files()
+
+        # not without the option (WebP files are not checked)
+        result, stdout = self.call_command("--dry-run")
+        self.assertIn("0 old files to delete", result)
+
+        result, stdout = self.call_command("--dry-run", "--include-webp")
+        self.assertIn("2 old files to delete", result)
+        self.assertEqual(self.get_stored_files(), stored_files)
+
+        result, stdout = self.call_command("--include-webp", "--limit=0")
+        self.assertIn("0 proofs converted", result)
+        self.assertEqual(self.get_stored_files(), stored_files)
+
+        Proof.all_objects.filter(id=other.id).update(draft=True)  # not converted
+        result, stdout = self.call_command("--include-webp")
+        self.assertIn("2 old files deleted", result)
+        self.assertIn(f"Old file deleted: proof {proof.id}: ", stdout)
+        self.assertEqual(
+            self.get_stored_files(),
+            [name for name in stored_files if not name.endswith(".png")],
+        )
