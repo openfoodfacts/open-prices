@@ -662,6 +662,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#from-the-upload-to-the-stored-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From the upload to the stored file
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#accepted-formats" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1511,6 +1522,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#from-the-upload-to-the-stored-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From the upload to the stored file
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#accepted-formats" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1570,12 +1592,6 @@
 
 <h1 id="proofs-upload-image-files">Proofs: upload &amp; image files</h1>
 <p>A <code>Proof</code> is the source evidence of prices (see <a href="../core/">Core</a>). Most proofs are images, uploaded by the web app, the mobile app or API clients.</p>
-<div class="admonition info">
-<p class="admonition-title">Coming soon</p>
-<ul>
-<li>conversion of every uploaded image to WebP in the backend: <a href="https://github.com/openfoodfacts/open-prices/issues/577">#577</a></li>
-</ul>
-</div>
 <h2 id="upload">Upload</h2>
 <ul>
 <li><code>POST /api/v1/proofs/upload</code> (and <code>POST /api/v1/proofs/drafts/upload</code> for draft receipts)</li>
@@ -1590,8 +1606,19 @@
 <ul>
 <li>Web app: images are compressed &amp; converted to WebP in the browser before the upload (quality 0.8, full resolution, EXIF data not kept). HEIC images can't be converted outside Safari: see <a href="https://github.com/openfoodfacts/open-prices-frontend/issues/1346">open-prices-frontend#1346</a></li>
 <li>Mobile app: images are cropped/rotated in the app, then re-encoded to JPEG</li>
-<li>Other API clients: the file is stored as sent (if in an accepted format)</li>
+<li>Other API clients: any accepted format</li>
 </ul>
+<p>The backend then converts everything again (see below): nothing is stored as received.</p>
+<h2 id="from-the-upload-to-the-stored-file">From the upload to the stored file</h2>
+<pre class="mermaid"><code>flowchart TD
+    upload([Uploaded file]) --&gt; hash[MD5 of the received bytes&lt;br&gt;image_md5_hash: duplicate detection]
+    hash --&gt; open{Image or PDF?&lt;br&gt;max 120 megapixels}
+    open -- no --&gt; refused([Refused: 400])
+    open -- PDF --&gt; render[Rendered into one image&lt;br&gt;max 10 pages]
+    open -- "image: JPEG, PNG, WebP,&lt;br&gt;HEIC, AVIF" --&gt; convert
+    render --&gt; convert[Converted to WebP&lt;br&gt;rotation applied, quality 80,&lt;br&gt;full resolution, no metadata]
+    convert --&gt; thumb[Thumbnail generated&lt;br&gt;400 px, WebP]
+    thumb --&gt; stored([Stored: /img/0042/dWQ5Hjm1H6.webp&lt;br&gt;mimetype: image/webp])</code></pre>
 <h2 id="accepted-formats">Accepted formats</h2>
 <p>The format is detected from the file content: the file name and the content type sent by the client are ignored. Anything else returns a <code>400</code>.</p>
 <table>
@@ -1603,16 +1630,16 @@
 </thead>
 <tbody>
 <tr>
+<td>WebP</td>
+<td>converted to WebP (compressed again, without metadata)</td>
+</tr>
+<tr>
 <td>JPEG (incl. MPO)</td>
-<td>as is (<code>.jpg</code>)</td>
+<td>converted to WebP</td>
 </tr>
 <tr>
 <td>PNG</td>
-<td>as is (<code>.png</code>)</td>
-</tr>
-<tr>
-<td>WebP</td>
-<td>as is (<code>.webp</code>)</td>
+<td>converted to WebP</td>
 </tr>
 <tr>
 <td>HEIC/HEIF</td>
@@ -1628,11 +1655,15 @@
 </tr>
 </tbody>
 </table>
-<p>HEIC/HEIF and AVIF images are not displayed by all browsers, so they are converted to WebP:</p>
+<p>All the images are stored in WebP: lighter files, displayed by all browsers, and without the metadata of the original photo (the files are public: no GPS position, date, device...). The conversion (see <a href="https://github.com/openfoodfacts/open-prices/issues/577">#577</a>):</p>
 <ul>
-<li>the image is rotated according to its EXIF orientation</li>
-<li>its metadata (EXIF, XMP: GPS position, date...) is not kept, only the color profile</li>
+<li>uses quality 80, and keeps the full resolution (up to the max size of a WebP image: 16383 pixels per side, bigger images are resized)</li>
+<li>rotates the image according to its EXIF orientation</li>
+<li>doesn't keep its metadata (EXIF, XMP: GPS position, date...), only the color profile</li>
+<li>doesn't keep the original file</li>
 </ul>
+<p>WebP files are converted too, so that no file is stored as received: whatever a file contains besides the image (EXIF or XMP metadata, animation, unknown data, data after the image) is not kept (animations: only the first image is kept). The images sent by the web app are then compressed twice (in the browser, then here): the measured loss is small (PSNR around 45 dB on 12 megapixel photos).</p>
+<p>The images are not compressed again when sent to the ML models (see <a href="../ai/">AI</a>).</p>
 <p>PDFs (ex: receipts received by email) are accepted for all proof types, and rendered into a single WebP image:</p>
 <ul>
 <li>the pages are rendered at 200 DPI, one below the other</li>
