@@ -80,10 +80,7 @@ def open_image(
     except decoding_errors as e:
         img.close()
         raise ValueError("Not a valid image") from e
-    if not img.format or not (
-        img.format in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
-        or img.format in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST
-    ):
+    if img.format not in proof_constants.IMAGE_FORMAT_CONVERT_TO_WEBP_LIST:
         img.close()
         raise ValueError(f"Image format not allowed: {img.format}")
     file.seek(0)
@@ -247,28 +244,21 @@ def generate_thumbnail(
     )
 
 
-def store_image(
-    img: Image.Image,
-    file: InMemoryUploadedFile | TemporaryUploadedFile,
-) -> tuple[str, str, str]:
+def store_image(img: Image.Image) -> tuple[str, str, str]:
     """
-    Create a file in the images directory with a random name and the
-    correct extension (detected from the image content), and its thumbnail.
-    All the images are stored in WebP: the other formats (JPEG, PNG, HEIC,
-    AVIF) and rendered PDFs are converted (see save_image_as_webp).
+    Create a file in the images directory with a random name, and its
+    thumbnail. All the images (and rendered PDFs) are converted to WebP,
+    without metadata: the uploaded file is never stored as received (see
+    save_image_as_webp).
 
     :param img: the uploaded image, already decoded (see open_image)
-    :param file: the uploaded file (stored as is if not converted)
     :return: the file path, the mimetype and the thumbnail path
     """
     # Generate a random name for the file
     # This name will be used to display the image to the client, so it shouldn't be discoverable  # noqa
     file_stem = "".join(random.choices(string.ascii_letters + string.digits, k=10))
-    # rendered PDFs (PPM) are also converted
-    convert_to_webp = img.format not in proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE
-    extension, mimetype = proof_constants.IMAGE_FORMAT_EXTENSION_MIMETYPE[
-        "WEBP" if convert_to_webp else str(img.format)
-    ]
+    extension = proof_constants.IMAGE_WEBP_EXTENSION
+    mimetype = proof_constants.IMAGE_WEBP_MIMETYPE
     # We store the images in directories containing up to 1000 images
     # Once we reach 1000 images, we create a new directory by increasing the directory ID  # noqa
     # This is used to prevent the base image directory from containing too many files  # noqa
@@ -276,14 +266,7 @@ def store_image(
     current_dir.mkdir(exist_ok=True, parents=True)
     file_full_path = generate_full_path(current_dir, file_stem, extension)
     try:
-        if convert_to_webp:
-            img = save_image_as_webp(img, file_full_path)
-        else:
-            # write the content of the file to the new file
-            # (from its start: it may have already been read, ex: to compute its hash)
-            file.seek(0)
-            with file_full_path.open("wb") as f:
-                f.write(file.read())
+        img = save_image_as_webp(img, file_full_path)
         # create a thumbnail
         image_thumb_path = generate_thumbnail(
             img, current_dir, current_dir.name, file_stem, extension, mimetype

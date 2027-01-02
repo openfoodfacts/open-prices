@@ -12,14 +12,14 @@ TYPE_CHOICES = [(key, key) for key in TYPE_LIST]
 # the content type sent by the client is ignored)
 # HEIF: HEIC/HEIF photos (iPhones, some Android phones), opened by pillow-heif
 IMAGE_FORMAT_LIST = ["JPEG", "PNG", "WEBP", "HEIF", "AVIF"]
-# Formats converted to WebP before being stored: lighter files, without
-# metadata (EXIF: GPS position...), displayed by all browsers (HEIF, AVIF)
+# All converted to WebP before being stored (WebP too: nothing is stored as
+# received): lighter files, without metadata (EXIF: GPS position...),
+# displayed by all browsers (HEIF, AVIF)
 # MPO: multi-picture JPEG, taken by many phones (opened by the JPEG plugin)
-IMAGE_FORMAT_CONVERT_TO_WEBP_LIST = ["JPEG", "MPO", "PNG", "HEIF", "AVIF"]
-# Pillow format -> (extension, mimetype), for the formats stored as is
-IMAGE_FORMAT_EXTENSION_MIMETYPE = {
-    "WEBP": (".webp", "image/webp"),
-}
+IMAGE_FORMAT_CONVERT_TO_WEBP_LIST = ["JPEG", "MPO", "PNG", "WEBP", "HEIF", "AVIF"]
+# The stored images
+IMAGE_WEBP_EXTENSION = ".webp"
+IMAGE_WEBP_MIMETYPE = "image/webp"
 # Max size of an uploaded image, checked before decoding it (RAM usage:
 # ~360 MB for an RGB image of this size). Above the 108 MP photos of some phones
 IMAGE_MAX_MEGAPIXELS = 120
